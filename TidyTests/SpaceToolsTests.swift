@@ -37,6 +37,7 @@ final class SpaceToolsTests: XCTestCase {
         try manager.createSymbolicLink(at: folder.appendingPathComponent("link.pdf"), withDestinationURL: outside)
 
         let report = try FilesFolderScanner.scan(folder: folder, requiresAccess: false)
+        XCTAssertEqual(report.files.map(\.path), ["Nested/copy.pdf", "different.pdf", "large.pdf", "small.txt"])
         XCTAssertEqual(report.files.map(\.bytes), [600_000, 600_000, 600_000, 5])
         XCTAssertEqual(report.duplicates.map { $0.map(\.path) }, [["Nested/copy.pdf", "large.pdf"]])
         XCTAssertEqual(report.skippedCount, 0)
