@@ -210,8 +210,8 @@ final class CompressionQueue {
         if item.fileSize > 0, Double(output.bytes) >= Double(item.fileSize) * 0.95 {
             return .skipped(String(localized: "Already optimized"))
         }
-        let id = try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
-        return .done(.init(originalBytes: item.fileSize, newBytes: output.bytes, assetID: id))
+        let copyID = try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
+        return .done(.init(originalBytes: item.fileSize, newBytes: output.bytes, assetID: copyID))
     }
 
     private func updateProgress(_ id: String, _ value: Double) {
