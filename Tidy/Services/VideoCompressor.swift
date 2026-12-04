@@ -199,8 +199,12 @@ struct VideoCompressor: Sendable {
 
         // Video
         var videoSettings = Self.videoSettings(plan: plan, codec: .hevc, isHDR: isHDR, isPQ: isPQ)
-        if !VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC)
-            || !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
+        #if targetEnvironment(simulator)
+        let useHEVC = isHDR
+        #else
+        let useHEVC = true
+        #endif
+        if !useHEVC || !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
             guard !isHDR else { throw AppError.encodingFailed(String(localized: "HDR encoding isn’t supported on this device.")) }
             Log.compression.notice("HEVC unavailable, falling back to H.264")
             videoSettings = Self.videoSettings(plan: plan, codec: .h264, isHDR: false, isPQ: false)

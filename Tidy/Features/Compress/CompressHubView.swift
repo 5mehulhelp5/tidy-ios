@@ -27,7 +27,7 @@ final class CandidateLoader {
                 let resources = PHAssetResource.assetResources(for: asset)
                 // Skip files Tidy already produced so they are not compressed twice.
                 if resources.contains(where: { $0.originalFilename.contains("_tidy.") }) { continue }
-                let size = library.fileSize(of: asset)
+                let size = library.fileSize(of: asset, resources: resources)
                 if size >= minimum { result.append(MediaItem(asset: asset, fileSize: size)) }
             }
             return result.sorted { $0.fileSize > $1.fileSize }

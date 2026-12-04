@@ -45,24 +45,33 @@ final class PhotoLibraryService: @unchecked Sendable {
         return assets
     }
 
-    /// On-disk size of the asset's primary resource (original photo or video file).
-    /// `fileSize` is read through KVC on the public `PHAssetResource` class; it is the only
-    /// way to get the size without downloading the full original.
-    func fileSize(of asset: PHAsset) -> Int64 {
-        let resources = PHAssetResource.assetResources(for: asset)
+    /// Size of the primary photo or video resource without downloading the original.
+    func fileSize(of asset: PHAsset, resources: [PHAssetResource]? = nil) -> Int64 {
+        let resources = resources ?? PHAssetResource.assetResources(for: asset)
         let preferred: [PHAssetResourceType] = asset.mediaType == .video
             ? [.fullSizeVideo, .video]
             : [.fullSizePhoto, .photo]
         let primary = preferred.lazy.compactMap { type in resources.first { $0.type == type } }.first
             ?? resources.first
         guard let resource = primary else { return 0 }
-        var total = (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+        var total = resourceSize(resource)
         // Live Photos also store a paired video that is freed together with the photo.
         if asset.mediaSubtypes.contains(.photoLive),
            let paired = resources.first(where: { $0.type == .pairedVideo }) {
-            total += (paired.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+            total += resourceSize(paired)
         }
         return total
+    }
+
+    private func resourceSize(_ resource: PHAssetResource) -> Int64 {
+        // Resolve the public iOS 27 getter at runtime so older Xcode SDKs can also build Tidy.
+        if #available(iOS 27, *), resource.responds(to: NSSelectorFromString("dataSize")),
+           let bytes = resource.value(forKey: "dataSize") as? NSNumber {
+            return bytes.int64Value
+        }
+        // Earlier SDKs don't expose a public size. Guard the existing compatibility lookup.
+        guard resource.responds(to: NSSelectorFromString("fileSize")) else { return 0 }
+        return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
     }
 
     // MARK: Image loading

@@ -129,6 +129,6 @@ TidyTests/          Unit tests for hashing, clustering, keeper choice, compressi
 
 ## Known limitations
 
-- `PHAssetResource` file sizes are read with the KVC key `fileSize`, the only way to get sizes without downloading originals. Many App Store apps use it, but it isn't formally documented.
+- On iOS 27, Tidy uses `PHAssetResource.dataSize` when available. Older systems and resources without a public size use the guarded legacy `fileSize` lookup. If size is unavailable, the app cannot rank that item by size.
 - Compressed Live Photos are saved as still photos. The UI warns about this before compressing.
 - iCloud-only originals are downloaded when they are compressed, so this needs a network connection.

@@ -53,10 +53,12 @@ final class ScanStore {
     // MARK: Authorization
 
     func refreshAuthorization() {
+        let previous = authorization
         authorization = library.authorizationStatus
-        if !hasPhotoAccess {
+        if !hasPhotoAccess || (previous == .authorized && isLimitedAccess) {
             result = nil
             cancelScan()
+            state = .idle
         }
     }
 
