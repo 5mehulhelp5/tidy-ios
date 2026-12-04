@@ -1,4 +1,5 @@
 import XCTest
+import Vision
 @testable import Tidy
 
 final class SpaceToolsTests: XCTestCase {
@@ -55,5 +56,14 @@ final class SpaceToolsTests: XCTestCase {
         XCTAssertEqual(decoded.summary.finishedAt, date)
         XCTAssertEqual(decoded.summary.photoCount, 3)
         XCTAssertEqual(decoded.fingerprints["photo-id"]?.hash, 12)
+    }
+
+    func testVisionFingerprintCanBeReusedAfterArchiveRoundTrip() throws {
+        let image = TestImages.make(width: 480, height: 320)
+        let before = try XCTUnwrap(ImageHasher.featurePrint(image))
+        let data = try NSKeyedArchiver.archivedData(withRootObject: before, requiringSecureCoding: true)
+        let after = try XCTUnwrap(NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data))
+        let distance = try XCTUnwrap(ImageHasher.distance(before, after))
+        XCTAssertEqual(distance, 0, accuracy: 0.0001)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 
 struct SpacePlan {
     enum Action: Hashable, Sendable {
@@ -59,6 +60,7 @@ struct SpacePlan {
         let compressor = VideoCompressor()
         for item in result.largeVideos {
             if compressVideos {
+                if PHAssetResource.assetResources(for: item.asset).contains(where: { $0.originalFilename.contains("_tidy.") }) { continue }
                 add(item, .compressVideo, bytes: item.fileSize - compressor.estimate(for: item, preset: preset))
             } else {
                 add(item, .removeVideo, bytes: item.fileSize)

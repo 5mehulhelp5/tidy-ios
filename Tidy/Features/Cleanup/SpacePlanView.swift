@@ -10,6 +10,7 @@ struct SpacePlanView: View {
     @State private var protectFavorites = true
     @State private var compressVideos = true
     @State private var candidates: [SpacePlan.Candidate] = []
+    @State private var builtInput: PlanInput?
     @State private var selection: Set<String> = []
     @State private var completedCompression: Set<String> = []
     @State private var queue = CompressionQueue()
@@ -42,7 +43,9 @@ struct SpacePlanView: View {
                   completedCompression: completedCompression)
     }
 
-    private var canApply: Bool { !scanStore.isScanning && !scanStore.showingSavedResults && !isDeleting }
+    private var canApply: Bool {
+        builtInput == input && !scanStore.isScanning && !scanStore.showingSavedResults && !isDeleting
+    }
 
     var body: some View {
         ScrollView {
@@ -212,6 +215,9 @@ struct SpacePlanView: View {
     }
 
     private func updatePlan(_ input: PlanInput) async {
+        if builtInput?.compressVideos != input.compressVideos || builtInput?.protectFavorites != input.protectFavorites {
+            selection.removeAll()
+        }
         candidates = []
         guard let result = scanStore.result else { selection = []; return }
         let updated = await Task.detached(priority: .utility) {
@@ -220,6 +226,7 @@ struct SpacePlanView: View {
         }.value
         guard !Task.isCancelled, self.input == input else { return }
         candidates = updated
+        builtInput = input
         selection.formIntersection(updated.map(\.id))
     }
 

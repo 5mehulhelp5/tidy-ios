@@ -99,6 +99,20 @@ struct ScanResult: Sendable {
         if let index = copy.similar.firstIndex(where: { $0.id == group.id }) { copy.similar[index] = group }
         return copy
     }
+
+    func preservingReviewChoices(from previous: ScanResult) -> ScanResult {
+        func retain(_ refreshed: [MediaGroup], from existing: [MediaGroup]) -> [MediaGroup] {
+            let previous = Dictionary(existing.map { (Set($0.items.map(\.id)), $0) }, uniquingKeysWith: { first, _ in first })
+            return refreshed.map { group in
+                guard let saved = previous[Set(group.items.map(\.id))] else { return group }
+                return MediaGroup(id: saved.id, kind: group.kind, items: group.items, keeperID: saved.keeperID)
+            }
+        }
+        var updated = self
+        updated.duplicates = retain(duplicates, from: previous.duplicates)
+        updated.similar = retain(similar, from: previous.similar)
+        return updated
+    }
 }
 
 protocol LibraryScanning: Sendable {

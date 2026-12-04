@@ -139,14 +139,16 @@ enum FilesFolderScanner {
     private static func equalContents(_ first: CleanupFile, _ second: CleanupFile) throws -> Bool {
         var coordinationError: NSError?
         var result: Result<Bool, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: first.url, options: .withoutChanges,
-                                      readingItemAt: second.url, options: .withoutChanges, error: &coordinationError) { a, b in
+        let coordinator = NSFileCoordinator()
+        coordinator.prepare(forReadingItemsAt: [first.url, second.url], options: .withoutChanges,
+                            writingItemsAt: [], options: [], error: &coordinationError) { finished in
+            defer { finished() }
             result = Result {
-                try check(first, at: a)
-                try check(second, at: b)
-                let left = try FileHandle(forReadingFrom: a)
+                try check(first, at: first.url)
+                try check(second, at: second.url)
+                let left = try FileHandle(forReadingFrom: first.url)
                 defer { try? left.close() }
-                let right = try FileHandle(forReadingFrom: b)
+                let right = try FileHandle(forReadingFrom: second.url)
                 defer { try? right.close() }
                 while true {
                     try Task.checkCancellation()
@@ -154,8 +156,8 @@ enum FilesFolderScanner {
                     guard chunk == (try right.read(upToCount: chunkSize) ?? Data()) else { return false }
                     if chunk.isEmpty { break }
                 }
-                try check(first, at: a)
-                try check(second, at: b)
+                try check(first, at: first.url)
+                try check(second, at: second.url)
                 return true
             }
         }

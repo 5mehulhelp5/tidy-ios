@@ -32,6 +32,7 @@ final class ScanStore {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var scanID: UUID?
     @ObservationIgnored private var deletedDuringScan: Set<String> = []
+    @ObservationIgnored private var clearedArchiveForCurrentAccess = false
 
     init(
         library: PhotoLibraryService = .shared,
@@ -66,9 +67,12 @@ final class ScanStore {
             cancelScan()
             state = .idle
             showingSavedResults = false
-            if previous == .authorized {
-                Task { await ScanArchive.shared.clear() }
-            }
+        }
+        if authorization == .authorized {
+            clearedArchiveForCurrentAccess = false
+        } else if !clearedArchiveForCurrentAccess {
+            clearedArchiveForCurrentAccess = true
+            Task { await ScanArchive.shared.clear() }
         }
     }
 
@@ -125,7 +129,8 @@ final class ScanStore {
                     worker.cancel()
                 }
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
-                self.result = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
+                let current = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
+                self.result = self.result.map { current.preservingReviewChoices(from: $0) } ?? current
                 self.showingSavedResults = false
                 self.clearScan()
                 self.state = .finished

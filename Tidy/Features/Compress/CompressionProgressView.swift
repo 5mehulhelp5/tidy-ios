@@ -8,6 +8,7 @@ struct CompressionProgressView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
     @State private var isDeleting = false
+    @State private var showBulkConfirmation = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -41,8 +42,13 @@ struct CompressionProgressView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
+            .confirmationDialog("Move all remaining compressed originals to Recently Deleted?", isPresented: $showBulkConfirmation, titleVisibility: .visible) {
+                Button("Delete Originals", role: .destructive) { deleteOriginals(Set(queue.compressedOriginalIDs)) }
+            } message: {
+                Text("If you use iCloud Photos, the originals are also removed from other devices using that library.")
+            }
         }
-        .interactiveDismissDisabled(queue.isRunning)
+        .interactiveDismissDisabled(queue.isRunning || isDeleting)
         .hapticFeedback(.success, trigger: queue.isFinished, enabled: settings.hapticsEnabled)
     }
 
@@ -95,6 +101,11 @@ struct CompressionProgressView: View {
                     Text("Compare each compressed copy below. Remove the originals you no longer need through Photos.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    if queue.compressedOriginalIDs.count > 1 {
+                        Button("Review Batch Removal", role: .destructive) { showBulkConfirmation = true }
+                            .buttonStyle(.bordered)
+                            .disabled(isDeleting)
+                    }
                 } else {
                     Text("Compressed copies were added to your library. Your originals were kept.")
                         .font(.footnote)
@@ -122,8 +133,8 @@ struct CompressionProgressView: View {
                 .cardStyle(padding: 10)
                 if case .done(let copy) = job.status, let id = copy.assetID, !queue.deletedOriginalIDs.contains(job.id) {
                     NavigationLink {
-                        CompressionComparisonView(job: job, copy: copy, copyID: id,
-                                                  canDelete: settings.offerDeleteOriginals,
+                        CompressionComparisonView(job: job, copy: copy, copyID: id, queue: queue,
+                                                  canDelete: settings.offerDeleteOriginals && queue.isFinished,
                                                   isDeleting: isDeleting) {
                             deleteOriginals([job.id])
                         }
@@ -184,6 +195,7 @@ private struct CompressionComparisonView: View {
     let job: CompressionQueue.Job
     let copy: CompressionQueue.SavedCopy
     let copyID: String
+    let queue: CompressionQueue
     let canDelete: Bool
     let isDeleting: Bool
     let deleteOriginal: () -> Void
@@ -197,7 +209,9 @@ private struct CompressionComparisonView: View {
                 MediaComparisonView(first: MediaItem(asset: job.item.asset, fileSize: copy.originalBytes),
                                     second: compressed, firstTitle: "Original", secondTitle: "Compressed")
                     .safeAreaInset(edge: .bottom) {
-                        if canDelete {
+                        if queue.deletedOriginalIDs.contains(job.id) {
+                            ActionBar { Label("Original moved to Recently Deleted", systemImage: "checkmark.circle") }
+                        } else if canDelete {
                             ActionBar {
                                 DestructiveButton(title: String(localized: "Delete Original"), isLoading: isDeleting,
                                                   action: deleteOriginal)

@@ -129,11 +129,10 @@ actor ScanArchive {
             var ids = Set<String>()
             for change in history {
                 try Task.checkCancellation()
-                if let details = try change.changeDetails(for: .asset) {
-                    ids.formUnion(details.insertedLocalIdentifiers)
-                    ids.formUnion(details.updatedLocalIdentifiers)
-                    ids.formUnion(details.deletedLocalIdentifiers)
-                }
+                let details = try change.changeDetails(for: .asset)
+                ids.formUnion(details.insertedLocalIdentifiers)
+                ids.formUnion(details.updatedLocalIdentifiers)
+                ids.formUnion(details.deletedLocalIdentifiers)
             }
             return ids
         } catch {
