@@ -48,6 +48,21 @@ jobs:
             -resultBundlePath TestResults.xcresult \
             -quiet
 
+      - name: Show test summary
+        if: always()
+        run: |
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path TestResults.xcresult --compact | python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)
+          print("Result:", s.get("result"))
+          print("Tests:", s.get("totalTestCount"), "total,", s.get("passedTests"), "passed,",
+                s.get("failedTests"), "failed,", s.get("skippedTests"), "skipped")
+          for failure in s.get("testFailures", []):
+              print("FAILED", failure.get("testName"), "-", failure.get("failureText"))
+          '
+          fi
+
       - name: Build unsigned iPhone app
         run: |
           set -o pipefail

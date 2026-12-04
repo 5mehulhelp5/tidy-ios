@@ -63,14 +63,18 @@ final class ScanStore {
         )
         state = .scanning(ScanProgress(phase: .preparing, completed: 0, total: 0, fraction: 0))
 
+        // Progress arrives on background threads; hop to the main actor to publish it.
+        let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.isScanning else { return }
+                self.state = .scanning(progress)
+            }
+        }
+
         scanTask = Task { [weak self, scanner = self.scanner] in
             do {
-                let result = try await scanner.scan(options: options) { progress in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isScanning else { return }
-                        self.state = .scanning(progress)
-                    }
-                }
+                let result = try await scanner.scan(options: options, progress: reportProgress)
                 guard let self else { return }
                 self.result = result
                 self.state = .finished
