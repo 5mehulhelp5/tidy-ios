@@ -68,6 +68,12 @@ final class DuplicateClustererTests: XCTestCase {
         XCTAssertEqual(DuplicateClusterer.cluster(hashes: hashes, threshold: 4), [[0, 1]])
     }
 
+    func testLargeSetOfExactCopiesStillJoinsNearMatch() {
+        let base: UInt64 = 0xF0F0_1234_ABCD_0000
+        let hashes = Array<UInt64?>(repeating: base, count: 8_000) + [base ^ 1, ~base, nil]
+        XCTAssertEqual(DuplicateClusterer.cluster(hashes: hashes, threshold: 3), [Array(0...8_000)])
+    }
+
     func testFindsPairsSpreadAcrossAllChunks() {
         // Differences in three different chunks must still be found with threshold 3 (4 chunks).
         let a: UInt64 = 0

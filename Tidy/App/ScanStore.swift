@@ -14,18 +14,27 @@ final class ScanStore {
     }
 
     private(set) var state: State = .idle
-    private(set) var result: ScanResult?
+    private(set) var result: ScanResult? {
+        didSet { reclaimableBytes = result?.totalReclaimable ?? 0 }
+    }
+    private(set) var reclaimableBytes: Int64 = 0
     private(set) var authorization: PHAuthorizationStatus
     private(set) var lastFreedBytes: Int64 = 0
 
     @ObservationIgnored private let library: PhotoLibraryService
-    @ObservationIgnored private let scanner: MediaScanner
+    @ObservationIgnored private let scanner: any LibraryScanning
     @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var scanID: UUID?
+    @ObservationIgnored private var deletedDuringScan: Set<String> = []
 
-    init(library: PhotoLibraryService = .shared) {
+    init(
+        library: PhotoLibraryService = .shared,
+        scanner: (any LibraryScanning)? = nil,
+        initialAuthorization: PHAuthorizationStatus? = nil
+    ) {
         self.library = library
-        self.scanner = MediaScanner(library: library)
-        self.authorization = library.authorizationStatus
+        self.scanner = scanner ?? MediaScanner(library: library)
+        self.authorization = initialAuthorization ?? library.authorizationStatus
     }
 
     var hasPhotoAccess: Bool { authorization == .authorized || authorization == .limited }
@@ -41,12 +50,14 @@ final class ScanStore {
         return nil
     }
 
-    var reclaimableBytes: Int64 { result?.totalReclaimable ?? 0 }
-
     // MARK: Authorization
 
     func refreshAuthorization() {
         authorization = library.authorizationStatus
+        if !hasPhotoAccess {
+            result = nil
+            cancelScan()
+        }
     }
 
     func requestAccess() async {
@@ -61,25 +72,37 @@ final class ScanStore {
             sensitivity: settings.sensitivity,
             largeVideoThreshold: settings.largeVideoThresholdBytes
         )
+        let id = UUID()
+        scanID = id
         state = .scanning(ScanProgress(phase: .preparing, completed: 0, total: 0, fraction: 0))
 
         // Progress arrives on background threads; hop to the main actor to publish it.
         let reportProgress: @Sendable (ScanProgress) -> Void = { [weak self] progress in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isScanning else { return }
+                guard self.scanID == id, let current = self.progress,
+                      progress.fraction >= current.fraction else { return }
                 self.state = .scanning(progress)
             }
         }
 
-        scanTask = Task { [weak self, scanner = self.scanner] in
+        let worker = Task.detached(priority: .utility) { [scanner] in
+            try await scanner.scan(options: options, progress: reportProgress)
+        }
+        scanTask = Task { [weak self] in
             do {
-                let result = try await scanner.scan(options: options, progress: reportProgress)
-                guard let self else { return }
-                self.result = result
+                let result = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self, self.scanID == id, !Task.isCancelled else { return }
+                self.result = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
+                self.clearScan()
                 self.state = .finished
             } catch {
-                guard let self else { return }
+                guard let self, self.scanID == id else { return }
+                self.clearScan()
                 let wrapped = AppError.wrap(error)
                 if wrapped == .cancelled {
                     self.state = self.result == nil ? .idle : .finished
@@ -92,8 +115,16 @@ final class ScanStore {
     }
 
     func cancelScan() {
-        scanTask?.cancel()
+        guard let task = scanTask else { return }
+        clearScan()
+        state = result == nil ? .idle : .finished
+        task.cancel()
+    }
+
+    private func clearScan() {
+        scanID = nil
         scanTask = nil
+        deletedDuringScan.removeAll()
     }
 
     // MARK: Mutations
@@ -113,6 +144,7 @@ final class ScanStore {
     /// Keeps the result in sync when another screen (e.g. compression) deleted assets.
     func applyExternalDeletion(_ ids: Set<String>) {
         result = result?.removing(ids: ids)
+        if isScanning { deletedDuringScan.formUnion(ids) }
     }
 
     func update(group: MediaGroup) {

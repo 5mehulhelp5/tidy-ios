@@ -41,12 +41,10 @@ struct PhotoCompressView: View {
                         }
                         LazyVGrid(columns: columns, spacing: 6) {
                             ForEach(loader.items) { item in
-                                AssetThumbnailView(
-                                    item: item,
-                                    isSelected: selection.contains(item.id),
-                                    showsSelection: true
-                                )
-                                .onTapGesture { toggle(item.id) }
+                                Button { toggle(item.id) } label: {
+                                    AssetThumbnailView(item: item, isSelected: selection.contains(item.id), showsSelection: true)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -76,6 +74,7 @@ struct PhotoCompressView: View {
             }
         }
         .task { await loader.load(.photos) }
+        .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
             Task { await loader.load(.photos, force: true) }

@@ -20,6 +20,10 @@ struct GroupReviewView: View {
         return kind == .duplicate ? result.duplicates : result.similar
     }
 
+    private var reviewableIDs: Set<String> {
+        Set(groups.flatMap { $0.items.map(\.id) })
+    }
+
     private var selectedBytes: Int64 {
         var seen = Set<String>()
         return groups.flatMap(\.items).reduce(0) { total, item in
@@ -94,6 +98,7 @@ struct GroupReviewView: View {
             didInitializeSelection = true
             selectSuggested()
         }
+        .onChange(of: reviewableIDs) { _, ids in selection.formIntersection(ids) }
         .alert("Delete every copy?", isPresented: $showWipeWarning) {
             Button("Delete", role: .destructive) { deleteSelection() }
             Button("Cancel", role: .cancel) {}
@@ -147,7 +152,9 @@ struct GroupReviewView: View {
                             badgeColor: .green
                         )
                         .frame(width: 128, height: 128)
+                        .accessibilityAddTraits(.isButton)
                         .onTapGesture { toggle(item.id) }
+                        .accessibilityAction { toggle(item.id) }
                         .contextMenu {
                             if !isKeeper {
                                 Button("Keep this one", systemImage: "star") { makeKeeper(item, in: group) }
@@ -187,8 +194,8 @@ struct GroupReviewView: View {
     }
 
     private func deleteSelection() {
-        let ids = selection
-        guard !ids.isEmpty else { return }
+        let ids = selection.intersection(reviewableIDs)
+        guard !ids.isEmpty, !isDeleting else { return }
         isDeleting = true
         Task {
             defer { isDeleting = false }

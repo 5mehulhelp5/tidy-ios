@@ -59,6 +59,7 @@ struct VideoCompressView: View {
             }
         }
         .task { await loader.load(.videos) }
+        .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
             Task { await loader.load(.videos, force: true) }

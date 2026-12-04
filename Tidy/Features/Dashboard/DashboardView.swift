@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DashboardView: View {
     @Binding var selectedTab: RootView.Tab
+    @Binding var compressionSegment: CompressHubView.Segment
 
     @Environment(AppSettings.self) private var settings
     @Environment(ScanStore.self) private var scanStore
@@ -106,7 +107,7 @@ struct DashboardView: View {
             } else {
                 if let result = scanStore.result {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(ByteFormatter.string(result.totalReclaimable))
+                        Text(ByteFormatter.string(scanStore.reclaimableBytes))
                             .font(.title.weight(.bold))
                             .foregroundStyle(Theme.brandGradient)
                         Text("can be freed").foregroundStyle(.secondary)
@@ -197,9 +198,11 @@ struct DashboardView: View {
             SectionHeader(title: "Quick actions")
             HStack(spacing: 12) {
                 quickAction("Compress Photos", systemImage: "photo", color: Theme.Category.photos) {
+                    compressionSegment = .photos
                     selectedTab = .compress
                 }
                 quickAction("Compress Videos", systemImage: "video", color: Theme.Category.videos) {
+                    compressionSegment = .videos
                     selectedTab = .compress
                 }
                 quickAction("Live Monitor", systemImage: "waveform.path.ecg", color: Theme.Category.screenshots) {
@@ -265,6 +268,8 @@ struct DashboardView: View {
 
 /// Requests photo access, or deep-links to Settings when the user previously declined.
 struct PhotoAccessButton: View {
+    var startsScanOnGrant = true
+
     @Environment(ScanStore.self) private var scanStore
     @Environment(AppSettings.self) private var settings
     @Environment(\.openURL) private var openURL
@@ -274,7 +279,7 @@ struct PhotoAccessButton: View {
             PrimaryButton(title: "Allow Photo Access", systemImage: "photo.on.rectangle") {
                 Task {
                     await scanStore.requestAccess()
-                    if scanStore.hasPhotoAccess { scanStore.startScan(settings: settings) }
+                    if startsScanOnGrant && scanStore.hasPhotoAccess { scanStore.startScan(settings: settings) }
                 }
             }
         } else {

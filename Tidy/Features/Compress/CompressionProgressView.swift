@@ -21,12 +21,13 @@ struct CompressionProgressView: View {
                 .padding()
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(queue.isFinished ? "Done" : "Compressing")
+            .navigationTitle(queue.isFinished ? "Done" : queue.isCancelling ? "Stopping…" : "Compressing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if queue.isRunning {
                         Button("Stop", role: .cancel) { queue.cancel() }
+                            .disabled(queue.isCancelling)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {

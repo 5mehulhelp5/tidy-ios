@@ -65,7 +65,14 @@ struct SettingsView: View {
                 } header: {
                     Text("Storage")
                 } footer: {
-                    Text("iOS doesn’t allow any app to clear other apps’ caches. To clear Safari, go to Settings › Apps › Safari › Clear History and Website Data. To clear other apps, use Settings › General › iPhone Storage.")
+                    Text("This clears Tidy’s cache and temporary files.")
+                }
+
+                Section("iOS update storage") {
+                    Text("iOS manages System Data and its own caches. In Settings → General → iPhone Storage, look for a downloaded iOS update. If one is listed, tap it and choose Delete Update to remove the downloaded installer.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Link("Apple’s update storage instructions", destination: URL(string: "https://support.apple.com/en-us/108905")!)
                 }
 
                 Section("General") {

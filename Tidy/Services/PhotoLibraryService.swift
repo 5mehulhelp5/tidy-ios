@@ -37,20 +37,6 @@ final class PhotoLibraryService: @unchecked Sendable {
         return assets
     }
 
-    func fetchScreenshots() -> [PHAsset] {
-        let collections = PHAssetCollection.fetchAssetCollections(
-            with: .smartAlbum, subtype: .smartAlbumScreenshots, options: nil
-        )
-        guard let album = collections.firstObject else { return [] }
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let result = PHAsset.fetchAssets(in: album, options: options)
-        var assets: [PHAsset] = []
-        assets.reserveCapacity(result.count)
-        result.enumerateObjects { asset, _, _ in assets.append(asset) }
-        return assets
-    }
-
     func assets(withIDs ids: [String]) -> [PHAsset] {
         guard !ids.isEmpty else { return [] }
         let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
@@ -79,10 +65,6 @@ final class PhotoLibraryService: @unchecked Sendable {
         return total
     }
 
-    func makeItems(_ assets: [PHAsset]) -> [MediaItem] {
-        assets.map { MediaItem(asset: $0, fileSize: fileSize(of: $0)) }
-    }
-
     // MARK: Image loading
 
     /// Small, locally available image used for analysis. Never hits the network.
@@ -94,8 +76,7 @@ final class PhotoLibraryService: @unchecked Sendable {
         options.isSynchronous = false
         options.version = .current
 
-        let once = ResumeOnce()
-        return await withCheckedContinuation { continuation in
+        return try? await imageRequest { complete in
             imageManager.requestImage(
                 for: asset,
                 targetSize: CGSize(width: side, height: side),
@@ -104,8 +85,7 @@ final class PhotoLibraryService: @unchecked Sendable {
             ) { image, info in
                 let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
                 if degraded && image != nil { return } // wait for the final callback
-                guard once.claim() else { return }
-                continuation.resume(returning: image?.cgImage)
+                complete(.success(image?.cgImage))
             }
         }
     }
@@ -117,20 +97,18 @@ final class PhotoLibraryService: @unchecked Sendable {
         options.isNetworkAccessAllowed = true
         options.version = .current
 
-        let once = ResumeOnce()
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await imageRequest { complete in
             imageManager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
-                guard once.claim() else { return }
                 if let data {
-                    continuation.resume(returning: data)
+                    complete(.success(data))
                 } else if (info?[PHImageCancelledKey] as? Bool) == true {
-                    continuation.resume(throwing: AppError.cancelled)
+                    complete(.failure(AppError.cancelled))
                 } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
-                    continuation.resume(throwing: AppError.iCloudDownloadFailed)
+                    complete(.failure(AppError.iCloudDownloadFailed))
                 } else if let error = info?[PHImageErrorKey] as? Error {
-                    continuation.resume(throwing: AppError.wrap(error))
+                    complete(.failure(AppError.wrap(error)))
                 } else {
-                    continuation.resume(throwing: AppError.assetUnavailable)
+                    complete(.failure(AppError.assetUnavailable))
                 }
             }
         }
@@ -143,22 +121,40 @@ final class PhotoLibraryService: @unchecked Sendable {
         options.isNetworkAccessAllowed = true
         options.version = .current
 
-        let once = ResumeOnce()
-        let box: UncheckedBox<AVAsset> = try await withCheckedThrowingContinuation { continuation in
+        let box: UncheckedBox<AVAsset> = try await imageRequest { complete in
             imageManager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
-                guard once.claim() else { return }
                 if let avAsset {
-                    continuation.resume(returning: UncheckedBox(avAsset))
+                    complete(.success(UncheckedBox(avAsset)))
+                } else if (info?[PHImageCancelledKey] as? Bool) == true {
+                    complete(.failure(AppError.cancelled))
                 } else if let error = info?[PHImageErrorKey] as? Error {
-                    continuation.resume(throwing: AppError.wrap(error))
+                    complete(.failure(AppError.wrap(error)))
                 } else if (info?[PHImageResultIsInCloudKey] as? Bool) == true {
-                    continuation.resume(throwing: AppError.iCloudDownloadFailed)
+                    complete(.failure(AppError.iCloudDownloadFailed))
                 } else {
-                    continuation.resume(throwing: AppError.assetUnavailable)
+                    complete(.failure(AppError.assetUnavailable))
                 }
             }
         }
         return box.value
+    }
+
+    private func imageRequest<Value: Sendable>(
+        _ start: (@escaping @Sendable (Result<Value, Error>) -> Void) -> PHImageRequestID
+    ) async throws -> Value {
+        let pending = PendingPhotoRequest<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard pending.begin(continuation) else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let id = start { pending.complete($0) }
+                if pending.record(id) { imageManager.cancelImageRequest(id) }
+            }
+        } onCancel: {
+            if let id = pending.cancel() { self.imageManager.cancelImageRequest(id) }
+        }
     }
 
     // MARK: Changes
@@ -220,6 +216,48 @@ final class PhotoLibraryService: @unchecked Sendable {
         let original = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? "IMG"
         let base = (original as NSString).deletingPathExtension
         return "\(base)_tidy.\(ext.lowercased())"
+    }
+}
+
+/// PhotoKit can complete synchronously or return its request ID after the Swift task was cancelled.
+private final class PendingPhotoRequest<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var requestID: PHImageRequestID?
+    private var cancelled = false
+
+    func begin(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !cancelled else { return false }
+        self.continuation = continuation
+        return true
+    }
+
+    func record(_ id: PHImageRequestID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if continuation != nil { requestID = id }
+        return cancelled
+    }
+
+    func complete(_ result: Result<Value, Error>) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        requestID = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+
+    func cancel() -> PHImageRequestID? {
+        lock.lock()
+        cancelled = true
+        let continuation = self.continuation
+        let id = requestID
+        self.continuation = nil
+        requestID = nil
+        lock.unlock()
+        continuation?.resume(throwing: CancellationError())
+        return id
     }
 }
 

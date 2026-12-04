@@ -13,6 +13,7 @@ A native SwiftUI app for iOS 17+ that frees storage and shows the iPhone's healt
 | **Live monitor** | System memory breakdown, memory-pressure level, CPU load, thermal state, battery, Low Power Mode and storage, with a 60-second chart. |
 | **Phone health score** | A 0–100 score from free storage, memory pressure, temperature and reclaimable clutter. |
 | **Cache** | Measures and clears Tidy's own caches and temp files. |
+| **Unused apps** | Reviews last-used dates from selected English iPhone Storage screenshots on-device and shows apps unused for six months or never opened. Offload the apps you choose in iPhone Storage. |
 | **Speed-up checklist** | Context-aware tips that actually help, such as low storage, heat, Low Power Mode, updates and battery health. |
 
 Deletions go through iOS's own confirmation sheet and land in **Recently Deleted** for 30 days. Originals are never removed unless the user confirms.
@@ -109,7 +110,7 @@ TidyTests/          Unit tests for hashing, clustering, keeper choice, compressi
 
 ### Engineering notes
 
-- **Concurrency:** Swift concurrency throughout. Scanning uses a bounded task group (6 analyses in flight), so memory stays flat on libraries with 50k+ photos. Cancellation is wired into AVFoundation callbacks through a lock-protected flag.
+- **Concurrency:** Scanning runs off the main actor with up to three photo analyses in flight. Cancellation stops new work, cancels outstanding PhotoKit requests and preserves the last completed results.
 - **Scaling:** Exact duplicates use multi-index hashing, which is near-linear, not O(n²). Vision feature prints are computed only for photos that have a time-neighbor, which skips most of a typical library.
 - **Memory:** ImageIO decodes straight to the target size, so a 48 MP photo is never fully decoded when it is being downscaled. Video frames are not copied (`alwaysCopiesSampleData = false`).
 - **Safety:** A compressed result that saves under 5% is discarded. Compressed copies are saved before any original is deleted, and Tidy's own outputs (`*_tidy.*`) are never re-compressed. A free-space check runs before video encoding.

@@ -35,6 +35,7 @@ final class CompressionQueue {
 
     private(set) var jobs: [Job] = []
     private(set) var isRunning = false
+    private(set) var isCancelling = false
     private(set) var isFinished = false
     private(set) var wasCancelled = false
     private(set) var originalsDeleted = false
@@ -94,9 +95,10 @@ final class CompressionQueue {
     // MARK: Control
 
     func start(items: [MediaItem], mode: Mode, keepLocation: Bool) {
-        guard !isRunning else { return }
+        guard !items.isEmpty, !isRunning else { return }
         jobs = items.map { Job(item: $0) }
         isRunning = true
+        isCancelling = false
         isFinished = false
         wasCancelled = false
         originalsDeleted = false
@@ -113,7 +115,9 @@ final class CompressionQueue {
     }
 
     func cancel() {
-        task?.cancel()
+        guard let task, !isCancelling else { return }
+        isCancelling = true
+        task.cancel()
     }
 
     /// Moves the successfully compressed originals to Recently Deleted (iOS confirms first).
@@ -135,7 +139,7 @@ final class CompressionQueue {
             case .photos(let settings):
                 jobs[index].status = try await compressPhoto(item, settings: settings)
             case .videos(let preset):
-                jobs[index].status = try await compressVideo(item, index: index, preset: preset, keepLocation: keepLocation)
+                jobs[index].status = try await compressVideo(item, preset: preset, keepLocation: keepLocation)
             }
         } catch {
             let wrapped = AppError.wrap(error)
@@ -151,15 +155,14 @@ final class CompressionQueue {
         try Task.checkCancellation()
         updateProgress(item.id, 0.5)
 
-        let compressed = try await Task.detached(priority: .userInitiated) {
-            try ImageCompressor.compress(original, settings: settings)
-        }.value
+        let compressed = try await ImageCompressor.compressOffMain(original, settings: settings)
         try Task.checkCancellation()
 
         // Not worth replacing if we save less than 5 %.
         if Double(compressed.data.count) >= Double(original.count) * 0.95 {
             return .skipped(String(localized: "Already optimized"))
         }
+        try StorageService().ensureSpace(for: Int64(compressed.data.count))
         updateProgress(item.id, 0.85)
         try await library.saveImage(
             data: compressed.data,
@@ -170,21 +173,17 @@ final class CompressionQueue {
         return .done(newBytes: Int64(compressed.data.count))
     }
 
-    private func compressVideo(_ item: MediaItem, index: Int, preset: VideoCompressionPreset, keepLocation: Bool) async throws -> Status {
+    private func compressVideo(_ item: MediaItem, preset: VideoCompressionPreset, keepLocation: Bool) async throws -> Status {
         let id = item.id
         let output = try await videoCompressor.compress(item: item, preset: preset, keepLocation: keepLocation) { progress in
             Task { @MainActor [weak self] in self?.updateProgress(id, progress * 0.95) }
         }
+        defer { try? FileManager.default.removeItem(at: output.url) }
+        try Task.checkCancellation()
         if item.fileSize > 0, Double(output.bytes) >= Double(item.fileSize) * 0.95 {
-            try? FileManager.default.removeItem(at: output.url)
             return .skipped(String(localized: "Already optimized"))
         }
-        do {
-            try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
-        } catch {
-            try? FileManager.default.removeItem(at: output.url)
-            throw error
-        }
+        try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
         return .done(newBytes: output.bytes)
     }
 
@@ -200,6 +199,7 @@ final class CompressionQueue {
             jobs[index].status = .skipped(String(localized: "Cancelled"))
         }
         isRunning = false
+        isCancelling = false
         isFinished = true
         wasCancelled = cancelled
         task = nil

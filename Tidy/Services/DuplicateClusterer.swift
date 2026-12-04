@@ -11,17 +11,31 @@ enum DuplicateClusterer {
         precondition(threshold >= 0 && threshold < 64)
         var unionFind = UnionFind(count: hashes.count)
         let chunks = chunkRanges(count: threshold + 1)
+        var firstIndexByHash: [UInt64: Int] = [:]
+        var representatives: [(index: Int, hash: UInt64)] = []
+        for (index, hash) in hashes.enumerated() {
+            guard !Task.isCancelled else { return [] }
+            guard let hash else { continue }
+            if let firstIndex = firstIndexByHash[hash] {
+                unionFind.union(firstIndex, index)
+            } else {
+                firstIndexByHash[hash] = index
+                representatives.append((index, hash))
+            }
+        }
 
         for range in chunks {
+            guard !Task.isCancelled else { return [] }
             var buckets: [UInt64: [Int]] = [:]
             let mask: UInt64 = range.count == 64 ? .max : ((1 << UInt64(range.count)) - 1)
-            for (index, hash) in hashes.enumerated() {
-                guard let hash else { continue }
+            for (index, hash) in representatives {
+                guard !Task.isCancelled else { return [] }
                 let key = (hash >> UInt64(range.lowerBound)) & mask
                 buckets[key, default: []].append(index)
             }
             for members in buckets.values where members.count > 1 {
                 for i in 0..<(members.count - 1) {
+                    guard !Task.isCancelled else { return [] }
                     for j in (i + 1)..<members.count {
                         let a = members[i], b = members[j]
                         if unionFind.find(a) == unionFind.find(b) { continue }
@@ -65,6 +79,7 @@ enum SimilarityClusterer {
     ) -> [[Int]] {
         var unionFind = UnionFind(count: dates.count)
         for i in dates.indices {
+            guard !Task.isCancelled else { return [] }
             guard let di = dates[i] else { continue }
             var j = i + 1
             var compared = 0
@@ -87,6 +102,7 @@ enum SimilarityClusterer {
         var result = Set<Int>()
         var previous: (index: Int, date: Date)?
         for (index, date) in dates.enumerated() {
+            guard !Task.isCancelled else { return [] }
             guard let date else { continue }
             if let previous, date.timeIntervalSince(previous.date) <= window {
                 result.insert(previous.index)

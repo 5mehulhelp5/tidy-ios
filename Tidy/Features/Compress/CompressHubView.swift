@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class CandidateLoader {
-    enum Kind { case photos, videos }
+    enum Kind: Sendable { case photos, videos }
 
     private(set) var items: [MediaItem] = []
     private(set) var isLoading = false
@@ -16,8 +16,9 @@ final class CandidateLoader {
     func load(_ kind: Kind, force: Bool = false) async {
         guard !isLoading, force || !hasLoaded else { return }
         isLoading = true
+        defer { isLoading = false }
         let library = self.library
-        let loaded: [MediaItem] = await Task.detached(priority: .userInitiated) {
+        let loaded: [MediaItem] = await Task.detached(priority: .utility) {
             let assets = library.fetchAssets(kind == .photos ? .image : .video, newestFirst: true)
             let minimum: Int64 = kind == .photos ? 1_000_000 : 10_000_000
             var result: [MediaItem] = []
@@ -32,7 +33,6 @@ final class CandidateLoader {
             return result.sorted { $0.fileSize > $1.fileSize }
         }.value
         items = loaded
-        isLoading = false
         hasLoaded = true
     }
 
@@ -48,7 +48,7 @@ struct CompressHubView: View {
     }
 
     @Environment(ScanStore.self) private var scanStore
-    @State private var segment: Segment = .videos
+    @Binding var segment: Segment
 
     var body: some View {
         NavigationStack {
@@ -75,7 +75,7 @@ struct CompressHubView: View {
                             title: "Photo access needed",
                             message: "Allow access so Tidy can compress your photos and videos."
                         )
-                        PhotoAccessButton().padding(.horizontal)
+                        PhotoAccessButton(startsScanOnGrant: false).padding(.horizontal)
                     }
                     .frame(maxHeight: .infinity)
                 }

@@ -7,7 +7,7 @@ struct ScanOptions: Sendable {
     var largeVideoThreshold: Int64 = 100_000_000
     /// dHash bits that may differ for two photos to count as the *same* image.
     var duplicateHashThreshold: Int = 3
-    var maxConcurrentAnalyses: Int = 6
+    var maxConcurrentAnalyses: Int = 3
 }
 
 struct ScanProgress: Equatable, Sendable {
@@ -89,8 +89,12 @@ struct ScanResult: Sendable {
     }
 }
 
+protocol LibraryScanning: Sendable {
+    func scan(options: ScanOptions, progress: @escaping @Sendable (ScanProgress) -> Void) async throws -> ScanResult
+}
+
 /// Runs a full on-device library analysis. Nothing leaves the phone.
-struct MediaScanner: Sendable {
+struct MediaScanner: LibraryScanning {
     let library: PhotoLibraryService
 
     init(library: PhotoLibraryService = .shared) {
@@ -107,9 +111,12 @@ struct MediaScanner: Sendable {
         let throttle = ProgressThrottle()
         progress(ScanProgress(phase: .preparing, completed: 0, total: 0, fraction: 0))
 
+        try Task.checkCancellation()
         let photos = library.fetchAssets(.image)
+        try Task.checkCancellation()
         let videos = library.fetchAssets(.video)
-        let screenshotAssets = library.fetchScreenshots()
+        try Task.checkCancellation()
+        let screenshotAssets = photos.reversed().filter { $0.mediaSubtypes.contains(.photoScreenshot) }
         let total = photos.count
         Log.scan.info("Scan started: \(photos.count) photos, \(videos.count) videos")
 
@@ -117,6 +124,7 @@ struct MediaScanner: Sendable {
         let dates = photos.map(\.creationDate)
         let window = options.sensitivity.timeWindow
         let needsPrint = SimilarityClusterer.indicesWithNeighbors(dates: dates, window: window)
+        try Task.checkCancellation()
 
         var hashes = [UInt64?](repeating: nil, count: total)
         var prints = [VNFeaturePrintObservation?](repeating: nil, count: total)
@@ -132,7 +140,9 @@ struct MediaScanner: Sendable {
                 let wantsPrint = needsPrint.contains(index)
                 group.addTask {
                     try Task.checkCancellation()
-                    guard let image = await library.analysisImage(for: asset) else {
+                    let loaded = await library.analysisImage(for: asset)
+                    try Task.checkCancellation()
+                    guard let image = loaded else {
                         return Analysis(index: index, hash: nil, print: nil)
                     }
                     let hash = ImageHasher.differenceHash(image)
@@ -144,6 +154,7 @@ struct MediaScanner: Sendable {
             while next < limit { enqueue(next); next += 1 }
 
             while let analysis = try await group.next() {
+                try Task.checkCancellation()
                 hashes[analysis.index] = analysis.hash
                 prints[analysis.index] = analysis.print
                 completed += 1
@@ -169,9 +180,11 @@ struct MediaScanner: Sendable {
         }
 
         let duplicateIndexGroups = DuplicateClusterer.cluster(hashes: hashes, threshold: options.duplicateHashThreshold)
+        try Task.checkCancellation()
         var duplicateGroups: [MediaGroup] = []
         var nonKeeperDuplicates = Set<Int>()
         for indices in duplicateIndexGroups {
+            try Task.checkCancellation()
             let items = indices.map(item)
             guard let keeper = KeeperSelector.bestID(in: items.map(\.keeperCandidate)) else { continue }
             duplicateGroups.append(MediaGroup(kind: .duplicate, items: items, keeperID: keeper))
@@ -194,8 +207,10 @@ struct MediaScanner: Sendable {
             }
             return false
         }
+        try Task.checkCancellation()
         var similarGroups: [MediaGroup] = []
         for indices in similarIndexGroups {
+            try Task.checkCancellation()
             let items = indices.map(item)
             guard let keeper = KeeperSelector.bestID(in: items.map(\.keeperCandidate)) else { continue }
             similarGroups.append(MediaGroup(kind: .similar, items: items, keeperID: keeper))
@@ -205,10 +220,16 @@ struct MediaScanner: Sendable {
 
         // 4. Videos and screenshots.
         progress(ScanProgress(phase: .videos, completed: 0, total: videos.count, fraction: 0.92))
-        let largeVideos = library.makeItems(videos)
-            .filter { $0.fileSize >= options.largeVideoThreshold }
-            .sorted { $0.fileSize > $1.fileSize }
-        let screenshots = library.makeItems(screenshotAssets)
+        let largeVideos = try videos.compactMap { asset -> MediaItem? in
+            try Task.checkCancellation()
+            let bytes = library.fileSize(of: asset)
+            guard bytes >= options.largeVideoThreshold else { return nil }
+            return MediaItem(asset: asset, fileSize: bytes)
+        }.sorted { $0.fileSize > $1.fileSize }
+        let screenshots = try screenshotAssets.map { asset in
+            try Task.checkCancellation()
+            return MediaItem(asset: asset, fileSize: library.fileSize(of: asset))
+        }
 
         progress(ScanProgress(phase: .finishing, completed: total, total: total, fraction: 1))
         let result = ScanResult(
@@ -220,6 +241,7 @@ struct MediaScanner: Sendable {
             videoCount: videos.count,
             finishedAt: .now
         )
+        try Task.checkCancellation()
         Log.scan.info("Scan finished: \(result.duplicates.count) duplicate groups, \(result.similar.count) similar groups")
         return result
     }

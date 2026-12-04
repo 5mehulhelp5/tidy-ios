@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum CleanupRoute: Hashable {
-    case duplicates, similar, screenshots, largeVideos
+    case duplicates, similar, screenshots, largeVideos, unusedApps
 }
 
 struct CleanupDestination: View {
@@ -13,6 +13,7 @@ struct CleanupDestination: View {
         case .similar: GroupReviewView(kind: .similar)
         case .screenshots: AssetGridReviewView(category: .screenshots)
         case .largeVideos: AssetGridReviewView(category: .largeVideos)
+        case .unusedApps: UnusedAppsView()
         }
     }
 }
@@ -25,6 +26,19 @@ struct CleanupHubView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Theme.spacing) {
+                    NavigationLink(value: CleanupRoute.unusedApps) {
+                        CategoryRow(
+                            title: "Unused Apps",
+                            subtitle: String(localized: "Review apps you haven’t opened in six months"),
+                            systemImage: "clock.arrow.circlepath",
+                            color: Theme.brandStart
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    if case .failed(let message) = scanStore.state {
+                        InfoBanner(systemImage: "exclamationmark.triangle.fill", text: "\(message)", color: .orange)
+                    }
                     if !scanStore.hasPhotoAccess {
                         EmptyStateView(
                             systemImage: "photo.badge.exclamationmark",
@@ -41,7 +55,7 @@ struct CleanupHubView: View {
                                 text: "Tidy can only see the photos you selected. Allow full access in Settings to scan your whole library."
                             )
                         }
-                        summary(result)
+                        summary
                         categories(result)
                     } else {
                         EmptyStateView(
@@ -98,12 +112,12 @@ struct CleanupHubView: View {
         .cardStyle(padding: 24)
     }
 
-    private func summary(_ result: ScanResult) -> some View {
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Reclaimable space")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text(ByteFormatter.string(result.totalReclaimable))
+            Text(ByteFormatter.string(scanStore.reclaimableBytes))
                 .font(.system(size: 40, weight: .bold, design: .rounded))
                 .foregroundStyle(Theme.brandGradient)
                 .contentTransition(.numericText())
