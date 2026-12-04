@@ -112,7 +112,7 @@ struct CompressionProgressView: View {
     }
 
     private var jobList: some View {
-        VStack(spacing: 8) {
+        LazyVStack(spacing: 8) {
             ForEach(queue.jobs) { job in
                 HStack(spacing: 12) {
                     AssetThumbnailView(item: job.item)

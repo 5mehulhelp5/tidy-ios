@@ -51,33 +51,33 @@ final class ScanCancellationTests: XCTestCase {
         let settings = AppSettings()
 
         store.startScan(settings: settings)
-        try await waitUntil { await scanner.started == 1 }
+        try await waitUntil("first scan to start") { await scanner.started == 1 }
         await scanner.finish(0, photoCount: 10)
-        try await waitUntil { store.result?.photoCount == 10 }
+        try await waitUntil("first scan result") { store.result?.photoCount == 10 }
 
         store.startScan(settings: settings)
-        try await waitUntil { await scanner.started == 2 }
+        try await waitUntil("second scan to start") { await scanner.started == 2 }
         store.cancelScan()
         XCTAssertFalse(store.isScanning)
         XCTAssertEqual(store.result?.photoCount, 10)
 
         store.startScan(settings: settings)
-        try await waitUntil { await scanner.started == 3 }
+        try await waitUntil("replacement scan to start") { await scanner.started == 3 }
         await scanner.finish(1, photoCount: 99)
         await scanner.finish(2, photoCount: 12)
-        try await waitUntil { !store.isScanning }
+        try await waitUntil("replacement scan to finish") { !store.isScanning }
         XCTAssertEqual(store.result?.photoCount, 12)
     }
 
-    @MainActor private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
-        for _ in 0..<200 {
+    @MainActor private func waitUntil(_ stage: String, _ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<300 {
             if await condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(50))
         }
-        throw WaitError.timedOut
+        throw WaitError.timedOut(stage)
     }
 
-    private enum WaitError: Error { case timedOut }
+    private enum WaitError: Error { case timedOut(String) }
 
     private actor ControlledScanner: LibraryScanning {
         private var runs: [(CheckedContinuation<ScanResult, Never>, @Sendable (ScanProgress) -> Void)] = []

@@ -141,7 +141,7 @@ struct GroupReviewView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                LazyHStack(spacing: 10) {
                     ForEach(group.items) { item in
                         let isKeeper = item.id == group.keeperID
                         AssetThumbnailView(

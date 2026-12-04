@@ -220,11 +220,10 @@ struct VideoCompressor: Sendable {
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
         let outputSize = CGSize(width: plan.width, height: plan.height)
-        let sourceBounds = CGRect(origin: .zero, size: naturalSize).applying(transform)
         let outputBounds = CGRect(origin: .zero, size: outputSize).applying(transform)
         var outputTransform = transform
-        outputTransform.tx += sourceBounds.minX - outputBounds.minX
-        outputTransform.ty += sourceBounds.minY - outputBounds.minY
+        outputTransform.tx -= outputBounds.minX
+        outputTransform.ty -= outputBounds.minY
         videoInput.transform = outputTransform
 
         guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else {
