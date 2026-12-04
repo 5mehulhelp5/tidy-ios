@@ -169,8 +169,8 @@ enum FilesFolderScanner {
     private static func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {
         var coordinationError: NSError?
         var result: Result<Value, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) {
-            result = Result { try read($0) }
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
+            result = Result { try read(coordinatedURL) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw CocoaError(.fileReadUnknown) }
