@@ -79,12 +79,26 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.yourcompany.tidy.tests
 
+  TidyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: TidyUITests
+    dependencies:
+      - target: Tidy
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.yourcompany.tidy.uitests
+        TEST_TARGET_NAME: Tidy
+
 schemes:
   Tidy:
     build:
       targets:
         Tidy: all
         TidyTests: [test]
+        TidyUITests: [test]
     run:
       config: Debug
     test:
@@ -92,5 +106,6 @@ schemes:
       gatherCoverageData: true
       targets:
         - TidyTests
+        - TidyUITests
     archive:
       config: Release

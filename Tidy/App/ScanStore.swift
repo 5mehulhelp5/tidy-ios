@@ -32,6 +32,7 @@ final class ScanStore {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var scanID: UUID?
     @ObservationIgnored private var deletedDuringScan: Set<String> = []
+    @ObservationIgnored private var keeperChoices: [UUID: String] = [:]
     @ObservationIgnored private var clearedArchiveForCurrentAccess = false
 
     init(
@@ -67,6 +68,7 @@ final class ScanStore {
             cancelScan()
             state = .idle
             showingSavedResults = false
+            keeperChoices.removeAll()
         }
         if authorization == .authorized {
             clearedArchiveForCurrentAccess = false
@@ -130,7 +132,7 @@ final class ScanStore {
                 }
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
                 let current = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
-                self.result = self.result.map { current.preservingReviewChoices(from: $0) } ?? current
+                self.result = self.result.map { current.preservingReviewChoices(from: $0, chosenKeepers: self.keeperChoices) } ?? current
                 self.showingSavedResults = false
                 self.clearScan()
                 self.state = .finished
@@ -183,6 +185,7 @@ final class ScanStore {
     }
 
     func update(group: MediaGroup) {
+        keeperChoices[group.id] = group.keeperID
         result = result?.replacingGroup(group)
     }
 

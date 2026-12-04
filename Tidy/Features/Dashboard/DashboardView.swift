@@ -18,6 +18,7 @@ struct DashboardView: View {
                                     systemImage: "internaldrive", color: Theme.brandStart)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("open-space-plan")
                     scanCard
                     if let result = scanStore.result {
                         categoriesSection(result)

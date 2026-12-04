@@ -38,6 +38,7 @@ struct CleanupHubView: View {
                                     systemImage: "folder", color: Theme.Category.screenshots)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("open-files-cleanup")
                     NavigationLink(value: CleanupRoute.unusedApps) {
                         CategoryRow(
                             title: "Unused Apps",

@@ -100,12 +100,13 @@ struct ScanResult: Sendable {
         return copy
     }
 
-    func preservingReviewChoices(from previous: ScanResult) -> ScanResult {
+    func preservingReviewChoices(from previous: ScanResult, chosenKeepers: [UUID: String]) -> ScanResult {
         func retain(_ refreshed: [MediaGroup], from existing: [MediaGroup]) -> [MediaGroup] {
             let previous = Dictionary(existing.map { (Set($0.items.map(\.id)), $0) }, uniquingKeysWith: { first, _ in first })
             return refreshed.map { group in
                 guard let saved = previous[Set(group.items.map(\.id))] else { return group }
-                return MediaGroup(id: saved.id, kind: group.kind, items: group.items, keeperID: saved.keeperID)
+                let keeper = chosenKeepers[saved.id] ?? group.keeperID
+                return MediaGroup(id: saved.id, kind: group.kind, items: group.items, keeperID: keeper)
             }
         }
         var updated = self
