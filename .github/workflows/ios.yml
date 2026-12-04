@@ -81,6 +81,12 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Tidy.app Payload/
+          # Ad-hoc signature: gives the binary a code-signature slot that Sideloadly / AltStore
+          # replace with your Apple ID's signature. Fully unsigned binaries can fail to install
+          # with "device error 13" (code signature verification failed).
+          codesign --force --sign - --timestamp=none --generate-entitlement-der Payload/Tidy.app
+          codesign --verify --verbose=2 Payload/Tidy.app
+          codesign --display --verbose=2 Payload/Tidy.app 2>&1 | grep -E "Identifier|Format|Signature"
           zip -qry Tidy-unsigned.ipa Payload
           ls -lh Tidy-unsigned.ipa
 
