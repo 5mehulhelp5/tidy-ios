@@ -74,7 +74,7 @@ struct CompressionProgressView: View {
 
     private var resultCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(queue.savedBytes > 0 ? "You saved" : "No savings this time")
+            Text(queue.savedBytes > 0 ? "Difference in file sizes" : "No savings this time")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
             if queue.savedBytes > 0 {
@@ -86,21 +86,15 @@ struct CompressionProgressView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if !queue.deletedOriginalIDs.isEmpty {
+                Text("\(queue.deletedOriginalIDs.count) originals moved to Recently Deleted.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if !queue.compressedOriginalIDs.isEmpty {
-                if queue.originalsDeleted {
-                    Label("Originals moved to Recently Deleted", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.green)
-                } else if settings.offerDeleteOriginals {
-                    Text("Compressed copies were added to your library. Delete the \(queue.compressedOriginalIDs.count) originals to actually free the space.")
+                if settings.offerDeleteOriginals {
+                    Text("Compare each compressed copy below. Remove the originals you no longer need through Photos.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    DestructiveButton(
-                        title: String(localized: "Delete \(queue.compressedOriginalIDs.count) originals"),
-                        isLoading: isDeleting
-                    ) {
-                        deleteOriginals()
-                    }
                 } else {
                     Text("Compressed copies were added to your library. Your originals were kept.")
                         .font(.footnote)
@@ -126,6 +120,20 @@ struct CompressionProgressView: View {
                     statusIcon(job.status)
                 }
                 .cardStyle(padding: 10)
+                if case .done(let copy) = job.status, let id = copy.assetID, !queue.deletedOriginalIDs.contains(job.id) {
+                    NavigationLink {
+                        CompressionComparisonView(job: job, copy: copy, copyID: id,
+                                                  canDelete: settings.offerDeleteOriginals,
+                                                  isDeleting: isDeleting) {
+                            deleteOriginals([job.id])
+                        }
+                    } label: {
+                        Label("Compare Original and Copy", systemImage: "rectangle.split.2x1")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.bottom, 8)
+                }
             }
         }
     }
@@ -136,8 +144,8 @@ struct CompressionProgressView: View {
             Text("Waiting · \(ByteFormatter.string(job.item.fileSize))").font(.caption).foregroundStyle(.secondary)
         case .running(let progress):
             ProgressView(value: progress).frame(maxWidth: 160)
-        case .done(let newBytes):
-            Text("\(ByteFormatter.string(job.item.fileSize)) → \(ByteFormatter.string(newBytes))")
+        case .done(let copy):
+            Text("\(ByteFormatter.string(copy.originalBytes)) → \(ByteFormatter.string(copy.newBytes))")
                 .font(.caption.monospacedDigit()).foregroundStyle(.green)
         case .skipped(let reason):
             Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -156,17 +164,62 @@ struct CompressionProgressView: View {
         }
     }
 
-    private func deleteOriginals() {
+    private func deleteOriginals(_ ids: Set<String>) {
+        guard !isDeleting else { return }
         isDeleting = true
         Task {
             defer { isDeleting = false }
             do {
-                let ids = try await queue.deleteOriginals()
+                let ids = try await queue.deleteOriginals(ids)
                 onOriginalsDeleted(ids)
             } catch {
                 let wrapped = AppError.wrap(error)
                 if wrapped != .userCancelled { errorMessage = wrapped.localizedDescription }
             }
+        }
+    }
+}
+
+private struct CompressionComparisonView: View {
+    let job: CompressionQueue.Job
+    let copy: CompressionQueue.SavedCopy
+    let copyID: String
+    let canDelete: Bool
+    let isDeleting: Bool
+    let deleteOriginal: () -> Void
+
+    @State private var compressed: MediaItem?
+    @State private var didLoad = false
+
+    var body: some View {
+        Group {
+            if let compressed {
+                MediaComparisonView(first: MediaItem(asset: job.item.asset, fileSize: copy.originalBytes),
+                                    second: compressed, firstTitle: "Original", secondTitle: "Compressed")
+                    .safeAreaInset(edge: .bottom) {
+                        if canDelete {
+                            ActionBar {
+                                DestructiveButton(title: String(localized: "Delete Original"), isLoading: isDeleting,
+                                                  action: deleteOriginal)
+                            }
+                        }
+                    }
+            } else if didLoad {
+                ContentUnavailableView("Copy unavailable in Photos", systemImage: "photo.badge.exclamationmark",
+                                       description: Text("Check your Photos access or open the copy in Photos."))
+            } else {
+                ProgressView("Finding compressed copy…")
+            }
+        }
+        .navigationTitle("Compare Compression")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            compressed = await Task.detached(priority: .userInitiated) {
+                PhotoLibraryService.shared.assets(withIDs: [copyID]).first.map {
+                    MediaItem(asset: $0, fileSize: copy.newBytes)
+                }
+            }.value
+            didLoad = true
         }
     }
 }

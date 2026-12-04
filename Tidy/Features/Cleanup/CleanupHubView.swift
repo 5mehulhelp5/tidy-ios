@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum CleanupRoute: Hashable {
-    case duplicates, similar, screenshots, largeVideos, unusedApps
+    case duplicates, similar, screenshots, largeVideos, unusedApps, spacePlan, files
 }
 
 struct CleanupDestination: View {
@@ -14,6 +14,8 @@ struct CleanupDestination: View {
         case .screenshots: AssetGridReviewView(category: .screenshots)
         case .largeVideos: AssetGridReviewView(category: .largeVideos)
         case .unusedApps: UnusedAppsView()
+        case .spacePlan: SpacePlanView()
+        case .files: FilesCleanupView()
         }
     }
 }
@@ -26,6 +28,16 @@ struct CleanupHubView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Theme.spacing) {
+                    NavigationLink(value: CleanupRoute.spacePlan) {
+                        CategoryRow(title: "Free Up Space", subtitle: String(localized: "Build a cleanup plan for your storage goal"),
+                                    systemImage: "internaldrive", color: Theme.brandStart)
+                    }
+                    .buttonStyle(.plain)
+                    NavigationLink(value: CleanupRoute.files) {
+                        CategoryRow(title: "Clean Downloads in Files", subtitle: String(localized: "Review large files and exact copies in a folder"),
+                                    systemImage: "folder", color: Theme.Category.screenshots)
+                    }
+                    .buttonStyle(.plain)
                     NavigationLink(value: CleanupRoute.unusedApps) {
                         CategoryRow(
                             title: "Unused Apps",
@@ -46,9 +58,12 @@ struct CleanupHubView: View {
                             message: "Tidy needs access to your library to find duplicates, screenshots and large videos. Everything stays on your device."
                         )
                         PhotoAccessButton()
-                    } else if let progress = scanStore.progress {
-                        scanningView(progress)
                     } else if let result = scanStore.result {
+                        if let progress = scanStore.progress {
+                            ProgressView(value: progress.fraction) { Text("Updating previous scan…") }
+                                .cardStyle()
+                            Button("Cancel update", role: .cancel) { scanStore.cancelScan() }
+                        }
                         if scanStore.isLimitedAccess {
                             InfoBanner(
                                 systemImage: "info.circle.fill",
@@ -57,6 +72,8 @@ struct CleanupHubView: View {
                         }
                         summary
                         categories(result)
+                    } else if let progress = scanStore.progress {
+                        scanningView(progress)
                     } else {
                         EmptyStateView(
                             systemImage: "sparkle.magnifyingglass",
@@ -124,6 +141,11 @@ struct CleanupHubView: View {
             Text("Deleted items stay in Recently Deleted for 30 days. Empty it in Photos to free the space immediately.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if scanStore.showingSavedResults {
+                Text("Saved results from the last scan").font(.footnote).foregroundStyle(.secondary)
+            } else if let count = scanStore.result?.reanalyzedPhotoCount {
+                Text("Photos reanalyzed in the last scan: \(count)").font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .cardStyle()
     }

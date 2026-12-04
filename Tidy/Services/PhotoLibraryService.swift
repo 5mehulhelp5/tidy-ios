@@ -99,6 +99,28 @@ final class PhotoLibraryService: @unchecked Sendable {
         }
     }
 
+    func previewImage(for asset: PHAsset) async throws -> UIImage {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        let box: UncheckedBox<UIImage> = try await imageRequest { complete in
+            imageManager.requestImage(for: asset, targetSize: CGSize(width: 1800, height: 1800),
+                                      contentMode: .aspectFit, options: options) { image, info in
+                if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
+                if let image {
+                    complete(.success(UncheckedBox(image)))
+                } else if info?[PHImageResultIsInCloudKey] as? Bool == true {
+                    complete(.failure(AppError.iCloudDownloadFailed))
+                } else {
+                    complete(.failure(AppError.assetUnavailable))
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return box.value
+    }
+
     /// Full original image data (downloads from iCloud if needed).
     func originalImageData(for asset: PHAsset) async throws -> Data {
         let options = PHImageRequestOptions()
@@ -186,8 +208,9 @@ final class PhotoLibraryService: @unchecked Sendable {
 
     /// Saves compressed image data as a new asset that inherits the original's date, location
     /// and favorite flag so it sorts into the same place in the library.
-    func saveImage(data: Data, fileExtension: String, basedOn original: PHAsset, keepLocation: Bool) async throws {
+    func saveImage(data: Data, fileExtension: String, basedOn original: PHAsset, keepLocation: Bool) async throws -> String? {
         let filename = Self.filename(for: original, extension: fileExtension)
+        let identifier = CreatedAssetIdentifier()
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let request = PHAssetCreationRequest.forAsset()
@@ -197,14 +220,17 @@ final class PhotoLibraryService: @unchecked Sendable {
                 request.creationDate = original.creationDate
                 request.location = keepLocation ? original.location : nil
                 request.isFavorite = original.isFavorite
+                identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
             }
         } catch {
             throw AppError.saveFailed(error.localizedDescription)
         }
+        return identifier.value
     }
 
-    func saveVideo(fileURL: URL, basedOn original: PHAsset, keepLocation: Bool) async throws {
+    func saveVideo(fileURL: URL, basedOn original: PHAsset, keepLocation: Bool) async throws -> String? {
         let filename = Self.filename(for: original, extension: fileURL.pathExtension)
+        let identifier = CreatedAssetIdentifier()
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let request = PHAssetCreationRequest.forAsset()
@@ -215,10 +241,12 @@ final class PhotoLibraryService: @unchecked Sendable {
                 request.creationDate = original.creationDate
                 request.location = keepLocation ? original.location : nil
                 request.isFavorite = original.isFavorite
+                identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
             }
         } catch {
             throw AppError.saveFailed(error.localizedDescription)
         }
+        return identifier.value
     }
 
     private static func filename(for asset: PHAsset, extension ext: String) -> String {
@@ -226,6 +254,16 @@ final class PhotoLibraryService: @unchecked Sendable {
         let base = (original as NSString).deletingPathExtension
         return "\(base)_tidy.\(ext.lowercased())"
     }
+}
+
+/// PhotoKit creates the identifier inside its change block and reports success separately.
+private final class CreatedAssetIdentifier: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: String?
+
+    var value: String? { lock.withLock { identifier } }
+
+    func set(_ value: String?) { lock.withLock { identifier = value } }
 }
 
 /// PhotoKit can complete synchronously or return its request ID after the Swift task was cancelled.

@@ -13,6 +13,11 @@ struct DashboardView: View {
             ScrollView {
                 VStack(spacing: Theme.spacing) {
                     healthCard
+                    NavigationLink(value: CleanupRoute.spacePlan) {
+                        CategoryRow(title: "Free Up Space", subtitle: String(localized: "Build a cleanup plan for your storage goal"),
+                                    systemImage: "internaldrive", color: Theme.brandStart)
+                    }
+                    .buttonStyle(.plain)
                     scanCard
                     if let result = scanStore.result {
                         categoriesSection(result)

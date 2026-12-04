@@ -54,8 +54,8 @@ struct RootView: View {
         )) {
             OnboardingView()
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { scanStore.refreshAuthorization() }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await scanStore.restoreAndRefresh(settings: settings) }
         }
     }
 }

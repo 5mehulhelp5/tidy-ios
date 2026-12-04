@@ -15,11 +15,17 @@ final class ScanStore {
 
     private(set) var state: State = .idle
     private(set) var result: ScanResult? {
-        didSet { reclaimableBytes = result?.totalReclaimable ?? 0 }
+        didSet {
+            reclaimableBytes = result?.totalReclaimable ?? 0
+            resultRevision &+= 1
+        }
     }
+    private(set) var resultRevision = 0
     private(set) var reclaimableBytes: Int64 = 0
     private(set) var authorization: PHAuthorizationStatus
     private(set) var lastFreedBytes: Int64 = 0
+    private(set) var movedToRecentlyDeletedBytes: Int64 = 0
+    private(set) var showingSavedResults = false
 
     @ObservationIgnored private let library: PhotoLibraryService
     @ObservationIgnored private let scanner: any LibraryScanning
@@ -59,11 +65,31 @@ final class ScanStore {
             result = nil
             cancelScan()
             state = .idle
+            showingSavedResults = false
+            if previous == .authorized {
+                Task { await ScanArchive.shared.clear() }
+            }
         }
     }
 
     func requestAccess() async {
         authorization = await library.requestAuthorization()
+    }
+
+    func restoreAndRefresh(settings: AppSettings) async {
+        refreshAuthorization()
+        guard authorization == .authorized, !isScanning else { return }
+        if result == nil {
+            let cached = await Task.detached(priority: .utility) { [library] in
+                await ScanArchive.shared.load()?.summary.restore(from: library)
+            }.value
+            guard !Task.isCancelled, authorization == .authorized,
+                  state == .idle, let cached else { return }
+            result = cached
+            state = .finished
+            showingSavedResults = true
+        }
+        startScan(settings: settings)
     }
 
     // MARK: Scanning
@@ -100,6 +126,7 @@ final class ScanStore {
                 }
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
                 self.result = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
+                self.showingSavedResults = false
                 self.clearScan()
                 self.state = .finished
             } catch {
@@ -138,13 +165,14 @@ final class ScanStore {
         guard !ids.isEmpty else { return 0 }
         let bytes = bytes(for: ids)
         try await library.delete(ids: Array(ids))
-        applyExternalDeletion(ids)
+        applyExternalDeletion(ids, movedBytes: bytes)
         lastFreedBytes = bytes
         return bytes
     }
 
     /// Keeps the result in sync when another screen (e.g. compression) deleted assets.
-    func applyExternalDeletion(_ ids: Set<String>) {
+    func applyExternalDeletion(_ ids: Set<String>, movedBytes: Int64? = nil) {
+        movedToRecentlyDeletedBytes += movedBytes ?? bytes(for: ids)
         result = result?.removing(ids: ids)
         if isScanning { deletedDuringScan.formUnion(ids) }
     }

@@ -8,6 +8,17 @@ struct ScanOptions: Sendable {
     /// dHash bits that may differ for two photos to count as the *same* image.
     var duplicateHashThreshold: Int = 3
     var maxConcurrentAnalyses: Int = 3
+
+    struct Signature: Codable, Equatable, Sendable {
+        let sensitivity: String
+        let largeVideoThreshold: Int64
+        let duplicateHashThreshold: Int
+    }
+
+    var signature: Signature {
+        Signature(sensitivity: sensitivity.rawValue, largeVideoThreshold: largeVideoThreshold,
+                  duplicateHashThreshold: duplicateHashThreshold)
+    }
 }
 
 struct ScanProgress: Equatable, Sendable {
@@ -36,6 +47,7 @@ struct ScanResult: Sendable {
     var photoCount: Int
     var videoCount: Int
     var finishedAt: Date
+    var reanalyzedPhotoCount: Int? = nil
 
     var duplicatesReclaimable: Int64 { duplicates.reduce(0) { $0 + $1.reclaimableBytes } }
     var similarReclaimable: Int64 { similar.reduce(0) { $0 + $1.reclaimableBytes } }
@@ -103,7 +115,7 @@ struct MediaScanner: LibraryScanning {
 
     private struct Analysis: @unchecked Sendable {
         let index: Int
-        let hash: UInt64?
+        let fingerprint: ScanArchive.Fingerprint?
         let print: VNFeaturePrintObservation?
     }
 
@@ -112,6 +124,22 @@ struct MediaScanner: LibraryScanning {
         progress(ScanProgress(phase: .preparing, completed: 0, total: 0, fraction: 0))
 
         try Task.checkCancellation()
+        let id = UUID()
+        let canCache = library.authorizationStatus == .authorized
+        let archived = canCache ? await ScanArchive.shared.begin(id) : nil
+        let libraryToken = canCache ? PHPhotoLibrary.shared().currentChangeToken : nil
+        let token = libraryToken.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+        let changed = ScanArchive.changedAssets(since: archived?.token)
+        let saved = changed == nil ? nil : archived?.fingerprints
+        try Task.checkCancellation()
+        if changed?.isEmpty == true, let archived, archived.options == options.signature,
+           archived.fingerprints.count == archived.summary.photoCount {
+            var result = archived.summary.restore(from: library)
+            result.finishedAt = .now
+            result.reanalyzedPhotoCount = 0
+            try Task.checkCancellation()
+            return result
+        }
         let photos = library.fetchAssets(.image)
         try Task.checkCancellation()
         let videos = library.fetchAssets(.video)
@@ -120,7 +148,7 @@ struct MediaScanner: LibraryScanning {
         let total = photos.count
         Log.scan.info("Scan started: \(photos.count) photos, \(videos.count) videos")
 
-        // 1. Fingerprint every photo; Vision feature prints only where a time-neighbor exists.
+        // 1. Refresh fingerprints for new, edited and previously unavailable photos.
         let dates = photos.map(\.creationDate)
         let window = options.sensitivity.timeWindow
         let needsPrint = SimilarityClusterer.indicesWithNeighbors(dates: dates, window: window)
@@ -128,12 +156,32 @@ struct MediaScanner: LibraryScanning {
 
         var hashes = [UInt64?](repeating: nil, count: total)
         var prints = [VNFeaturePrintObservation?](repeating: nil, count: total)
+        var fingerprints: [String: ScanArchive.Fingerprint] = [:]
+        var pending: [Int] = []
+        for (index, asset) in photos.enumerated() {
+            try Task.checkCancellation()
+            let key = asset.localIdentifier
+            guard changed?.contains(key) == false, let record = saved?[key],
+                  record.revision == asset.modificationDate else {
+                pending.append(index)
+                continue
+            }
+            if needsPrint.contains(index) {
+                guard let data = record.featurePrint,
+                      let print = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data) else {
+                    pending.append(index)
+                    continue
+                }
+                prints[index] = print
+            }
+            hashes[index] = record.hash
+            if canCache { fingerprints[key] = record }
+        }
 
         try await withThrowingTaskGroup(of: Analysis.self) { group in
             var next = 0
-            var completed = 0
-            // 0 for an empty library: nothing is enqueued and the loop below ends immediately.
-            let limit = min(max(1, options.maxConcurrentAnalyses), total)
+            var completed = total - pending.count
+            let limit = min(max(1, options.maxConcurrentAnalyses), pending.count)
 
             func enqueue(_ index: Int) {
                 let asset = photos[index]
@@ -142,23 +190,26 @@ struct MediaScanner: LibraryScanning {
                     try Task.checkCancellation()
                     let loaded = await library.analysisImage(for: asset)
                     try Task.checkCancellation()
-                    guard let image = loaded else {
-                        return Analysis(index: index, hash: nil, print: nil)
+                    guard let image = loaded, let hash = ImageHasher.differenceHash(image) else {
+                        return Analysis(index: index, fingerprint: nil, print: nil)
                     }
-                    let hash = ImageHasher.differenceHash(image)
                     let print = wantsPrint ? ImageHasher.featurePrint(image) : nil
-                    return Analysis(index: index, hash: hash, print: print)
+                    let printData = canCache ? print.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) } : nil
+                    return Analysis(index: index, fingerprint: .init(revision: asset.modificationDate, hash: hash, featurePrint: printData), print: print)
                 }
             }
 
-            while next < limit { enqueue(next); next += 1 }
+            while next < limit { enqueue(pending[next]); next += 1 }
 
             while let analysis = try await group.next() {
                 try Task.checkCancellation()
-                hashes[analysis.index] = analysis.hash
-                prints[analysis.index] = analysis.print
+                if let record = analysis.fingerprint {
+                    hashes[analysis.index] = record.hash
+                    prints[analysis.index] = analysis.print
+                    if canCache { fingerprints[photos[analysis.index].localIdentifier] = record }
+                }
                 completed += 1
-                if next < total { enqueue(next); next += 1 }
+                if next < pending.count { enqueue(pending[next]); next += 1 }
                 if throttle.shouldEmit(force: completed == total) {
                     progress(ScanProgress(
                         phase: .analyzing, completed: completed, total: total,
@@ -239,9 +290,11 @@ struct MediaScanner: LibraryScanning {
             largeVideos: largeVideos,
             photoCount: photos.count,
             videoCount: videos.count,
-            finishedAt: .now
+            finishedAt: .now,
+            reanalyzedPhotoCount: pending.count
         )
         try Task.checkCancellation()
+        if canCache { await ScanArchive.shared.save(id, token: token, options: options.signature, fingerprints: fingerprints, result: result) }
         Log.scan.info("Scan finished: \(result.duplicates.count) duplicate groups, \(result.similar.count) similar groups")
         return result
     }
