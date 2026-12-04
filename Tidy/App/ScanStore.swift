@@ -1,0 +1,129 @@
+import Foundation
+import Observation
+import Photos
+
+/// App-wide state of the library scan, shared by the Home and Cleanup tabs.
+@MainActor
+@Observable
+final class ScanStore {
+    enum State: Equatable {
+        case idle
+        case scanning(ScanProgress)
+        case finished
+        case failed(String)
+    }
+
+    private(set) var state: State = .idle
+    private(set) var result: ScanResult?
+    private(set) var authorization: PHAuthorizationStatus
+    private(set) var lastFreedBytes: Int64 = 0
+
+    @ObservationIgnored private let library: PhotoLibraryService
+    @ObservationIgnored private let scanner: MediaScanner
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+
+    init(library: PhotoLibraryService = .shared) {
+        self.library = library
+        self.scanner = MediaScanner(library: library)
+        self.authorization = library.authorizationStatus
+    }
+
+    var hasPhotoAccess: Bool { authorization == .authorized || authorization == .limited }
+    var isLimitedAccess: Bool { authorization == .limited }
+
+    var isScanning: Bool {
+        if case .scanning = state { return true }
+        return false
+    }
+
+    var progress: ScanProgress? {
+        if case .scanning(let progress) = state { return progress }
+        return nil
+    }
+
+    var reclaimableBytes: Int64 { result?.totalReclaimable ?? 0 }
+
+    // MARK: Authorization
+
+    func refreshAuthorization() {
+        authorization = library.authorizationStatus
+    }
+
+    func requestAccess() async {
+        authorization = await library.requestAuthorization()
+    }
+
+    // MARK: Scanning
+
+    func startScan(settings: AppSettings) {
+        guard hasPhotoAccess, !isScanning else { return }
+        let options = ScanOptions(
+            sensitivity: settings.sensitivity,
+            largeVideoThreshold: settings.largeVideoThresholdBytes
+        )
+        state = .scanning(ScanProgress(phase: .preparing, completed: 0, total: 0, fraction: 0))
+
+        scanTask = Task { [weak self, scanner = self.scanner] in
+            do {
+                let result = try await scanner.scan(options: options) { progress in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isScanning else { return }
+                        self.state = .scanning(progress)
+                    }
+                }
+                guard let self else { return }
+                self.result = result
+                self.state = .finished
+            } catch {
+                guard let self else { return }
+                let wrapped = AppError.wrap(error)
+                if wrapped == .cancelled {
+                    self.state = self.result == nil ? .idle : .finished
+                } else {
+                    Log.scan.error("Scan failed: \(wrapped.localizedDescription, privacy: .public)")
+                    self.state = .failed(wrapped.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+        scanTask = nil
+    }
+
+    // MARK: Mutations
+
+    /// Deletes assets (iOS asks the user to confirm) and updates the cached result.
+    /// Returns the number of bytes that will be freed once "Recently Deleted" is emptied.
+    @discardableResult
+    func delete(ids: Set<String>) async throws -> Int64 {
+        guard !ids.isEmpty else { return 0 }
+        let bytes = bytes(for: ids)
+        try await library.delete(ids: Array(ids))
+        applyExternalDeletion(ids)
+        lastFreedBytes = bytes
+        return bytes
+    }
+
+    /// Keeps the result in sync when another screen (e.g. compression) deleted assets.
+    func applyExternalDeletion(_ ids: Set<String>) {
+        result = result?.removing(ids: ids)
+    }
+
+    func update(group: MediaGroup) {
+        result = result?.replacingGroup(group)
+    }
+
+    func bytes(for ids: Set<String>) -> Int64 {
+        guard let result else { return 0 }
+        var seen = Set<String>()
+        var total: Int64 = 0
+        let all = result.duplicates.flatMap(\.items) + result.similar.flatMap(\.items)
+            + result.screenshots + result.largeVideos
+        for item in all where ids.contains(item.id) && seen.insert(item.id).inserted {
+            total += item.fileSize
+        }
+        return total
+    }
+}

@@ -1,0 +1,86 @@
+# Builds and tests Tidy on a GitHub-hosted Mac — no Mac of your own needed.
+# Every run uploads an unsigned "Tidy-unsigned.ipa" you can install with Sideloadly (see README).
+name: iOS build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run unit tests on a simulator
+        run: |
+          set -o pipefail
+          # Pick the first available iPhone simulator so the job keeps working as Xcode versions change.
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, items in devices.items() if "iOS" in runtime
+                     for d in items if d["name"].startswith("iPhone")))
+          ')
+          echo "Testing on simulator $UDID"
+          xcodebuild test \
+            -project Tidy.xcodeproj \
+            -scheme Tidy \
+            -destination "id=$UDID" \
+            -resultBundlePath TestResults.xcresult \
+            -quiet
+
+      - name: Build unsigned iPhone app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Tidy.xcodeproj \
+            -scheme Tidy \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -quiet
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Tidy.app Payload/
+          zip -qry Tidy-unsigned.ipa Payload
+          ls -lh Tidy-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tidy-unsigned-ipa
+          path: Tidy-unsigned.ipa
+          retention-days: 14
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TestResults
+          path: TestResults.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

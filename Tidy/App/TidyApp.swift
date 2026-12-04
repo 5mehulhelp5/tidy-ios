@@ -1,0 +1,60 @@
+import SwiftUI
+
+@main
+struct TidyApp: App {
+    @State private var settings = AppSettings()
+    @State private var scanStore = ScanStore()
+    @State private var metrics = MetricsMonitor()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(settings)
+                .environment(scanStore)
+                .environment(metrics)
+                .tint(Theme.brandStart)
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(ScanStore.self) private var scanStore
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: Tab = .home
+
+    enum Tab: Hashable { case home, cleanup, compress, monitor, settings }
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            DashboardView(selectedTab: $selectedTab)
+                .tabItem { Label("Home", systemImage: "sparkles") }
+                .tag(Tab.home)
+
+            CleanupHubView()
+                .tabItem { Label("Clean", systemImage: "wand.and.stars") }
+                .tag(Tab.cleanup)
+
+            CompressHubView()
+                .tabItem { Label("Compress", systemImage: "arrow.down.right.and.arrow.up.left") }
+                .tag(Tab.compress)
+
+            PerformanceView()
+                .tabItem { Label("Monitor", systemImage: "gauge.with.dots.needle.67percent") }
+                .tag(Tab.monitor)
+
+            SettingsView()
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(Tab.settings)
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { !settings.hasCompletedOnboarding },
+            set: { if !$0 { settings.hasCompletedOnboarding = true } }
+        )) {
+            OnboardingView()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { scanStore.refreshAuthorization() }
+        }
+    }
+}
