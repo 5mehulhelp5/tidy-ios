@@ -165,7 +165,7 @@ final class PhotoLibraryService: @unchecked Sendable {
 
     /// Moves the assets to "Recently Deleted". iOS shows its own confirmation sheet.
     func delete(ids: [String]) async throws {
-        let assets = assets(withIDs: ids)
+        let assets = self.assets(withIDs: ids)
         guard !assets.isEmpty else { return }
         do {
             try await PHPhotoLibrary.shared().performChanges {

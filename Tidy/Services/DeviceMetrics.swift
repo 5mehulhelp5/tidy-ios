@@ -54,12 +54,12 @@ final class DeviceMetricsProbe: @unchecked Sendable {
             return nil
         }
         let page = pageSize
-        let internal = UInt64(stats.internal_page_count)
+        let internalPages = UInt64(stats.internal_page_count)
         let purgeable = UInt64(stats.purgeable_count)
         return MemorySnapshot(
             total: ProcessInfo.processInfo.physicalMemory,
             free: UInt64(stats.free_count) * page,
-            appMemory: (internal > purgeable ? internal - purgeable : 0) * page,
+            appMemory: (internalPages > purgeable ? internalPages - purgeable : 0) * page,
             wired: UInt64(stats.wire_count) * page,
             compressed: UInt64(stats.compressor_page_count) * page,
             cached: (UInt64(stats.external_page_count) + purgeable) * page
