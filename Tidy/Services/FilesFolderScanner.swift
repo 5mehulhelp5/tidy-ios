@@ -19,7 +19,7 @@ struct FilesFolderReport: Sendable {
 
 enum FilesFolderScanner {
     private static let keys: Set<URLResourceKey> = [
-        .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+        .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
         .contentModificationDateKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
     ]
     private static let chunkSize = 512 * 1024
@@ -47,11 +47,9 @@ enum FilesFolderScanner {
                 try Task.checkCancellation()
                 do {
                     let info = try url.resourceValues(forKeys: keys)
-                    if info.isSymbolicLink == true {
-                        iterator.skipDescendants()
-                        continue
-                    }
-                    guard info.isRegularFile == true, let size = info.fileSize, size >= 0 else { continue }
+                    // The enumerator already avoids traversing links. Ignore the link itself.
+                    guard info.isSymbolicLink != true, info.isRegularFile == true,
+                          let size = info.fileSize, size >= 0 else { continue }
                     let path = url.standardizedFileURL.path
                     guard path.hasPrefix(prefix) else { continue }
                     result.append(CleanupFile(url: url, path: String(path.dropFirst(prefix.count)), bytes: Int64(size),
