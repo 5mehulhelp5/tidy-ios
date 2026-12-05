@@ -67,7 +67,10 @@ struct PhotoCompressView: View {
                             format: settings.imageFormat,
                             keepLocation: settings.keepLocation
                         )
-                        queue.start(items: selectedItems, mode: .photos(imageSettings), keepLocation: settings.keepLocation)
+                        let batch = selectedItems
+                        guard !batch.isEmpty else { return }
+                        selection.removeAll()
+                        queue.start(items: batch, mode: .photos(imageSettings), keepLocation: settings.keepLocation)
                         showProgress = true
                     }
                 }
@@ -77,6 +80,7 @@ struct PhotoCompressView: View {
         .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
+            loader.remove(ids: queue.successfulOriginalIDs)
             Task { await loader.load(.photos, force: true) }
         }) {
             CompressionProgressView(queue: queue) { deleted in

@@ -42,6 +42,7 @@ struct VideoCompressView: View {
                     .padding(.bottom, 100)
                 }
                 .refreshable { await loader.load(.videos, force: true) }
+                .refreshable { await loader.load(.videos, force: true) }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -52,7 +53,10 @@ struct VideoCompressView: View {
                         systemImage: "arrow.down.right.and.arrow.up.left",
                         isDisabled: selection.isEmpty
                     ) {
-                        queue.start(items: selectedItems, mode: .videos(settings.videoPreset), keepLocation: settings.keepLocation)
+                        let batch = selectedItems
+                        guard !batch.isEmpty else { return }
+                        selection.removeAll()
+                        queue.start(items: batch, mode: .videos(settings.videoPreset), keepLocation: settings.keepLocation)
                         showProgress = true
                     }
                 }
@@ -62,6 +66,7 @@ struct VideoCompressView: View {
         .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
+            loader.remove(ids: queue.successfulOriginalIDs)
             Task { await loader.load(.videos, force: true) }
         }) {
             CompressionProgressView(queue: queue) { deleted in

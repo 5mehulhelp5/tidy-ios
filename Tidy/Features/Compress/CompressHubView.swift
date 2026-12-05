@@ -18,12 +18,15 @@ final class CandidateLoader {
         isLoading = true
         defer { isLoading = false }
         let library = self.library
+        let records = await CompressionHistory.shared.entries()
         let loaded: [MediaItem] = await Task.detached(priority: .utility) {
+            let alreadyCompressed = Set(CompressionHistory.available(records, library: library).map { $0.0.id })
             let assets = library.fetchAssets(kind == .photos ? .image : .video, newestFirst: true)
             let minimum: Int64 = kind == .photos ? 1_000_000 : 10_000_000
             var result: [MediaItem] = []
             for asset in assets {
                 if Task.isCancelled { break }
+                if alreadyCompressed.contains(asset.localIdentifier) { continue }
                 let resources = PHAssetResource.assetResources(for: asset)
                 // Skip files Tidy already produced so they are not compressed twice.
                 if resources.contains(where: { $0.originalFilename.contains("_tidy.") }) { continue }
@@ -49,6 +52,9 @@ struct CompressHubView: View {
 
     @Environment(ScanStore.self) private var scanStore
     @Binding var segment: Segment
+    @State private var history = CompressionQueue()
+    @State private var showHistory = false
+    @State private var isLoadingHistory = false
 
     var body: some View {
         NavigationStack {
@@ -83,6 +89,12 @@ struct CompressHubView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Compress")
             .toolbar {
+                if scanStore.hasPhotoAccess {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Results", systemImage: "clock.arrow.circlepath") { openHistory() }
+                            .disabled(isLoadingHistory)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         FolderCompressionView()
@@ -92,6 +104,27 @@ struct CompressHubView: View {
                     .accessibilityIdentifier("open-folder-compression")
                 }
             }
+        }
+        .sheet(isPresented: $showHistory) {
+            if history.jobs.isEmpty {
+                NavigationStack {
+                    ContentUnavailableView("No saved compression results", systemImage: "archivebox",
+                                           description: Text("When Tidy saves a smaller copy, you can return here to review it and remove its original."))
+                        .navigationTitle("Compression Results")
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { showHistory = false } } }
+                }
+            } else {
+                CompressionProgressView(queue: history) { scanStore.applyExternalDeletion($0) }
+            }
+        }
+    }
+
+    private func openHistory() {
+        isLoadingHistory = true
+        Task {
+            await history.restoreSavedResults()
+            isLoadingHistory = false
+            showHistory = true
         }
     }
 }
