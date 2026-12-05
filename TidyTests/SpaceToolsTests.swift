@@ -42,4 +42,43 @@ final class SpaceToolsTests: XCTestCase {
         XCTAssertEqual(report.skippedCount, 0)
         XCTAssertEqual(try Data(contentsOf: outside), content)
     }
+
+    func testFolderDeletionVerifiesTheRetainedCopyAndRemovesOnlySelectedFiles() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+
+        let keeperURL = folder.appendingPathComponent("a.txt")
+        let extraURL = folder.appendingPathComponent("b.txt")
+        let largeURL = folder.appendingPathComponent("large.zip")
+        let bytes = Data("example".utf8)
+        try bytes.write(to: keeperURL)
+        try bytes.write(to: extraURL)
+        try Data(repeating: 42, count: 100_000).write(to: largeURL)
+
+        let report = try FilesFolderScanner.scan(folder: folder, requiresAccess: false)
+        let pair = try XCTUnwrap(report.duplicates.first)
+        let extra = try XCTUnwrap(pair.last)
+        let keeper = try XCTUnwrap(pair.first)
+        let large = try XCTUnwrap(report.files.first)
+        XCTAssertEqual(large.url, largeURL)
+
+        try Data("changed".utf8).write(to: keeperURL)
+        let date = try XCTUnwrap(keeper.modified)
+        try manager.setAttributes([.modificationDate: date], ofItemAtPath: keeperURL.path)
+        XCTAssertThrowsError(try FolderFileDeletion.delete(.init(file: extra, keeper: keeper), in: folder, requiresAccess: false))
+        XCTAssertEqual(try Data(contentsOf: extraURL), bytes)
+
+        try bytes.write(to: keeperURL)
+        let refreshed = try FilesFolderScanner.scan(folder: folder, requiresAccess: false)
+        let refreshedKeeper = try XCTUnwrap(refreshed.duplicates.first?.first)
+        try FolderFileDeletion.delete(.init(file: extra, keeper: refreshedKeeper), in: folder, requiresAccess: false)
+        try FolderFileDeletion.delete(.init(file: large), in: folder, requiresAccess: false)
+        XCTAssertFalse(manager.fileExists(atPath: extraURL.path))
+        XCTAssertFalse(manager.fileExists(atPath: largeURL.path))
+        XCTAssertEqual(try Data(contentsOf: keeperURL), bytes)
+        XCTAssertEqual(refreshed.removing([extraURL, largeURL]).files.map(\.path), ["a.txt"])
+        XCTAssertTrue(refreshed.removing([extraURL, largeURL]).duplicates.isEmpty)
+    }
 }
