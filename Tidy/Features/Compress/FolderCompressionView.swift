@@ -10,7 +10,7 @@ struct FolderCompressionView: View {
     @State private var selection: Set<URL> = []
     @State private var receipts: [FolderCompressor.Receipt] = []
     @State private var statuses: [URL: String] = [:]
-    @State private var trashed: Set<URL> = []
+    @State private var deletedOriginals: Set<URL> = []
     @State private var work: Task<Void, Never>?
     @State private var progress: String?
     @State private var scanning = false
@@ -21,7 +21,7 @@ struct FolderCompressionView: View {
 
     private var busy: Bool { work != nil || deleting }
     private var selectableItems: [CleanupFile] { items.filter { statuses[$0.id] == nil } }
-    private var removableCopies: [FolderCompressor.Receipt] { receipts.filter { !trashed.contains($0.original.id) } }
+    private var removableCopies: [FolderCompressor.Receipt] { receipts.filter { !deletedOriginals.contains($0.original.id) } }
 
     var body: some View {
         ScrollView {
@@ -30,7 +30,7 @@ struct FolderCompressionView: View {
                 if let progress {
                     ProgressView(progress).cardStyle()
                     if let work {
-                        Button("Cancel", role: .cancel) { work.cancel() }.buttonStyle(.bordered)
+                        Button(deleting ? "Stop Deleting" : "Cancel", role: .cancel) { work.cancel() }.buttonStyle(.bordered)
                     }
                 }
                 if let error {
@@ -85,15 +85,15 @@ struct FolderCompressionView: View {
             case .failure(let error): show(error)
             }
         }
-        .confirmationDialog("Move originals to trash?", isPresented: Binding(
+        .confirmationDialog("Permanently delete the originals?", isPresented: Binding(
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
         ), titleVisibility: .visible, presenting: pendingRemoval) { copies in
-            Button(copies.count == 1 ? "Move Original to Trash" : "Move \(copies.count) Originals to Trash", role: .destructive) {
+            Button(copies.count == 1 ? "Delete Original" : "Delete \(copies.count) Originals", role: .destructive) {
                 remove(copies)
             }
             Button("Review Copies", role: .cancel) {}
         } message: { _ in
-            Text("Tidy checks each compressed copy before moving its original to Files trash. Removals from synced folders can affect your other devices.")
+            Text("Tidy verifies each compressed copy before deleting its original. Deletions from synced folders can affect your other devices.")
         }
         .sheet(item: $preview) { file in
             if let folder {
@@ -152,8 +152,8 @@ struct FolderCompressionView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Preview Compressed Copy", systemImage: "eye") { preview = receipt.copy }
                         .buttonStyle(.bordered)
-                    if trashed.contains(receipt.original.id) {
-                        Label("Original moved to trash", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    if deletedOriginals.contains(receipt.original.id) {
+                        Label("Original deleted", systemImage: "checkmark.circle").foregroundStyle(.green)
                     } else {
                         Button("Delete Original", role: .destructive) { pendingRemoval = [receipt] }
                             .buttonStyle(.bordered).disabled(busy)
@@ -177,19 +177,28 @@ struct FolderCompressionView: View {
         items = []
         selection = []
         statuses = [:]
-        if !keepReceipts { receipts = []; trashed = [] }
+        if !keepReceipts { receipts = []; deletedOriginals = [] }
         scanning = true
         error = nil
         progress = String(localized: "Reading folder…")
-        let scanner = Task.detached(priority: .utility) { try FilesFolderScanner.scan(folder: url, checkDuplicates: false) }
+        let scanner = Task.detached(priority: .utility) {
+            let report = try FilesFolderScanner.scan(folder: url, checkDuplicates: false)
+            let previous = FolderCompressor.savedReceipts(for: report.files)
+            let candidates = report.files.filter { FolderCompressor.kind(for: $0) != nil }
+            return (previous, candidates, report.skippedCount)
+        }
         work = Task {
             defer { work = nil; scanning = false; progress = nil }
             do {
-                let report = try await withTaskCancellationHandler { try await scanner.value } onCancel: { scanner.cancel() }
+                let (previous, candidates, skippedCount) = try await withTaskCancellationHandler {
+                    try await scanner.value
+                } onCancel: { scanner.cancel() }
                 try Task.checkCancellation()
+                let completed = receipts.filter { deletedOriginals.contains($0.original.id) }
+                receipts = previous + completed
                 let processed = Set(receipts.map(\.original.id))
-                items = report.files.filter { FolderCompressor.kind(for: $0) != nil && !processed.contains($0.id) }
-                if report.skippedCount > 0 {
+                items = candidates.filter { !processed.contains($0.id) }
+                if skippedCount > 0 {
                     error = String(localized: "Some files in this folder could not be read.")
                 }
             } catch { show(error) }
@@ -234,24 +243,22 @@ struct FolderCompressionView: View {
         guard !busy, let folder, !copies.isEmpty else { return }
         deleting = true
         error = nil
-        Task {
-            defer { deleting = false; progress = nil }
-            var failedCount = 0
-            var firstFailure: String?
+        work = Task {
+            defer { deleting = false; progress = nil; work = nil }
+            var outcome = FolderFileDeletion.Batch()
             for (index, receipt) in copies.enumerated() {
-                progress = String(localized: "Verifying original \(index + 1) of \(copies.count)…")
+                guard !Task.isCancelled else { break }
+                progress = String(localized: "Checking and deleting original \(index + 1) of \(copies.count)…")
+                let worker = Task.detached(priority: .userInitiated) { try FolderCompressor.deleteOriginal(receipt, in: folder) }
                 do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try FolderCompressor.trashOriginal(receipt, in: folder)
-                    }.value
-                    trashed.insert(receipt.original.id)
-                } catch {
-                    failedCount += 1
-                    if firstFailure == nil { firstFailure = AppError.wrap(error).localizedDescription }
-                }
+                    try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                    deletedOriginals.insert(receipt.original.id)
+                } catch is CancellationError {
+                    break
+                } catch { outcome.record(error) }
             }
-            if let firstFailure {
-                error = String(localized: "\(failedCount) originals couldn’t be moved to trash. \(firstFailure)")
+            if let firstFailure = outcome.firstFailure {
+                error = String(localized: "\(outcome.failedCount) originals were kept. \(firstFailure)")
             }
         }
     }

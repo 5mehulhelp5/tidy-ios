@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-struct CleanupFile: Identifiable, Hashable, Sendable {
+struct CleanupFile: Identifiable, Hashable, Codable, Sendable {
     let url: URL
     let path: String
     let bytes: Int64
@@ -9,12 +9,21 @@ struct CleanupFile: Identifiable, Hashable, Sendable {
     let isCloudOnly: Bool
 
     var id: URL { url }
+
+    func matches(_ other: CleanupFile) -> Bool {
+        url.standardizedFileURL == other.url.standardizedFileURL && bytes == other.bytes && modified == other.modified
+    }
 }
 
 struct FilesFolderReport: Sendable {
     let files: [CleanupFile]
     let duplicates: [[CleanupFile]]
     let skippedCount: Int
+
+    func removing(_ ids: Set<URL>) -> Self {
+        let groups = duplicates.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
+        return Self(files: files.filter { !ids.contains($0.id) }, duplicates: groups, skippedCount: skippedCount)
+    }
 }
 
 enum FilesFolderScanner {
@@ -146,16 +155,7 @@ enum FilesFolderScanner {
             result = Result {
                 try check(first, at: first.url)
                 try check(second, at: second.url)
-                let left = try FileHandle(forReadingFrom: first.url)
-                defer { try? left.close() }
-                let right = try FileHandle(forReadingFrom: second.url)
-                defer { try? right.close() }
-                while true {
-                    try Task.checkCancellation()
-                    let chunk = try left.read(upToCount: chunkSize) ?? Data()
-                    guard chunk == (try right.read(upToCount: chunkSize) ?? Data()) else { return false }
-                    if chunk.isEmpty { break }
-                }
+                guard try sameBytes(first.url, second.url) else { return false }
                 try check(first, at: first.url)
                 try check(second, at: second.url)
                 return true
@@ -164,6 +164,19 @@ enum FilesFolderScanner {
         if let coordinationError { throw coordinationError }
         guard let result else { throw CocoaError(.fileReadUnknown) }
         return try result.get()
+    }
+
+    static func sameBytes(_ first: URL, _ second: URL) throws -> Bool {
+        let left = try FileHandle(forReadingFrom: first)
+        defer { try? left.close() }
+        let right = try FileHandle(forReadingFrom: second)
+        defer { try? right.close() }
+        while true {
+            try Task.checkCancellation()
+            let chunk = try left.read(upToCount: chunkSize) ?? Data()
+            guard chunk == (try right.read(upToCount: chunkSize) ?? Data()) else { return false }
+            if chunk.isEmpty { return true }
+        }
     }
 
     static func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {

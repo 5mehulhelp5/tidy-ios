@@ -5,15 +5,15 @@ import ImageIO
 enum FolderCompressor {
     enum Kind: Sendable { case photo, video }
 
-    struct Receipt: Sendable {
+    struct Receipt: Codable, Sendable {
         let original: CleanupFile
         let copy: CleanupFile
-        fileprivate let originalDigest: SHA256.Digest
-        fileprivate let copyDigest: SHA256.Digest
+        fileprivate let originalDigest: Data
+        fileprivate let copyDigest: Data
     }
 
     static func kind(for file: CleanupFile) -> Kind? {
-        guard file.bytes > 0, !file.url.deletingPathExtension().lastPathComponent.contains("_tidy") else { return nil }
+        guard file.bytes > 0, outputStem(file.url.lastPathComponent) == nil else { return nil }
         switch file.url.pathExtension.lowercased() {
         case "jpg", "jpeg", "heic", "heif", "png", "tiff", "tif": return .photo
         case "mov", "mp4", "m4v": return .video
@@ -21,13 +21,31 @@ enum FolderCompressor {
         }
     }
 
+    static func savedReceipts(for files: [CleanupFile], history: FolderCompressionHistory? = .live) -> [Receipt] {
+        guard let history else { return [] }
+        let byURL = Dictionary(files.map { ($0.url.standardizedFileURL, $0) }, uniquingKeysWith: { first, _ in first })
+        return files.compactMap { file in
+            guard !Task.isCancelled, kind(for: file) != nil, let receipt = history.receipt(for: file),
+                  let copy = byURL[receipt.copy.url.standardizedFileURL], !copy.isCloudOnly,
+                  receipt.copy.matches(copy) else { return nil }
+            return Receipt(original: file, copy: copy, originalDigest: receipt.originalDigest, copyDigest: receipt.copyDigest)
+        }
+    }
+
     static func compress(_ file: CleanupFile, in folder: URL, photos: ImageCompressionSettings,
-                         videos: VideoCompressionPreset, requiresAccess: Bool = true) async throws -> Receipt? {
+                         videos: VideoCompressionPreset, requiresAccess: Bool = true,
+                         history: FolderCompressionHistory? = .live) async throws -> Receipt? {
         guard let kind = kind(for: file) else { throw AppError.unsupportedMedia }
         let canAccess = folder.startAccessingSecurityScopedResource()
         guard canAccess || !requiresAccess else { throw folderUnavailable }
         defer { if canAccess { folder.stopAccessingSecurityScopedResource() } }
         try Task.checkCancellation()
+        if let saved = history?.receipt(for: file),
+           (try? FilesFolderScanner.coordinatedRead(saved.copy.url) { url in
+               try FolderFileDeletion.validate(saved.copy, at: url, in: folder)
+           }) != nil {
+            return saved
+        }
         try StorageService().ensureSpace(for: file.bytes)
 
         let manager = FileManager.default
@@ -36,9 +54,9 @@ enum FolderCompressor {
         defer { try? manager.removeItem(at: staging) }
         let source = staging.appendingPathComponent(file.url.lastPathComponent)
         let sourceDigest = try FilesFolderScanner.coordinatedRead(file.url) { url in
-            try checkOriginal(file, at: url, in: folder)
+            try FolderFileDeletion.validate(file, at: url, in: folder)
             try manager.copyItem(at: url, to: source)
-            try checkOriginal(file, at: url, in: folder)
+            try FolderFileDeletion.validate(file, at: url, in: folder)
             return try digest(source)
         }
         try Task.checkCancellation()
@@ -82,59 +100,65 @@ enum FolderCompressor {
         guard encodedBytes > 0, Double(encodedBytes) < Double(file.bytes) * 0.95 else { return nil }
         let encodedDigest = try digest(encoded)
         let copy = try publish(encoded, beside: file, folder: folder, expectedDigest: encodedDigest, bytes: encodedBytes)
-        return Receipt(original: file, copy: copy, originalDigest: sourceDigest, copyDigest: encodedDigest)
+        let receipt = Receipt(original: file, copy: copy, originalDigest: sourceDigest, copyDigest: encodedDigest)
+        do { try history?.save(receipt) } catch {
+            Log.compression.error("Couldn’t save a folder compression receipt: \(error.localizedDescription, privacy: .private)")
+        }
+        return receipt
     }
 
-    static func trashOriginal(_ receipt: Receipt, in folder: URL, requiresAccess: Bool = true) throws {
-        let canAccess = folder.startAccessingSecurityScopedResource()
-        guard canAccess || !requiresAccess else { throw folderUnavailable }
-        defer { if canAccess { folder.stopAccessingSecurityScopedResource() } }
-        let coordinator = NSFileCoordinator()
-        var failure: NSError?
-        var outcome: Result<Void, Error>?
-        coordinator.coordinate(readingItemAt: receipt.copy.url, options: .withoutChanges,
-                                writingItemAt: receipt.original.url, options: .forDeleting, error: &failure) { copy, original in
-            outcome = Result {
-                try checkOriginal(receipt.original, at: original, in: folder)
-                try validateRegularFile(copy, in: folder)
-                guard try digest(copy) == receipt.copyDigest else { throw copyUnavailable }
-                guard try digest(original) == receipt.originalDigest else { throw sourceChanged }
-                try Task.checkCancellation()
-                try FileManager.default.trashItem(at: original, resultingItemURL: nil)
-            }
+    static func deleteOriginal(_ receipt: Receipt, in folder: URL, requiresAccess: Bool = true,
+                               history: FolderCompressionHistory? = .live) throws {
+        try FolderFileDeletion.delete(receipt.original, in: folder, keeping: receipt.copy, requiresAccess: requiresAccess) { original, copy in
+            guard let copy, try digest(copy) == receipt.copyDigest else { throw copyUnavailable }
+            guard try digest(original) == receipt.originalDigest else { throw sourceChanged }
         }
-        if let failure { throw failure }
-        guard let outcome else { throw folderUnavailable }
-        try outcome.get()
+        history?.remove(receipt.original)
     }
 
     private static func publish(_ encoded: URL, beside file: CleanupFile, folder: URL,
-                                expectedDigest: SHA256.Digest, bytes: Int64) throws -> CleanupFile {
+                                expectedDigest: Data, bytes: Int64) throws -> CleanupFile {
         let coordinator = NSFileCoordinator()
         let parent = file.url.deletingLastPathComponent()
         var failure: NSError?
         var outcome: Result<CleanupFile, Error>?
         coordinator.coordinate(writingItemAt: parent, options: [], error: &failure) { directory in
             outcome = Result {
-                try checkOriginal(file, at: directory.appendingPathComponent(file.url.lastPathComponent), in: folder)
+                try FolderFileDeletion.validate(file, at: directory.appendingPathComponent(file.url.lastPathComponent), in: folder)
                 let manager = FileManager.default
                 let base = file.url.deletingPathExtension().lastPathComponent
+                let relativeDirectory = (file.path as NSString).deletingLastPathComponent
+                func snapshot(_ url: URL) throws -> CleanupFile {
+                    let relative = relativeDirectory.isEmpty ? url.lastPathComponent : relativeDirectory + "/" + url.lastPathComponent
+                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize.map(Int64.init) == bytes
+                    else { throw copyUnavailable }
+                    return CleanupFile(url: url, path: relative, bytes: bytes, modified: info.contentModificationDate, isCloudOnly: false)
+                }
+
+                let previous = try manager.contentsOfDirectory(atPath: directory.path).filter {
+                    outputStem($0)?.caseInsensitiveCompare(base) == .orderedSame
+                }.sorted()
+                for name in previous {
+                    try Task.checkCancellation()
+                    let url = directory.appendingPathComponent(name)
+                    guard let copy = try? snapshot(url), !Task.isCancelled else { continue }
+                    if (try? digest(url)) == expectedDigest { return copy }
+                }
+                try Task.checkCancellation()
+                guard previous.isEmpty else {
+                    throw AppError.underlying(String(localized: "A compressed copy already exists. Review the existing files in Clean Downloads before compressing this original again."))
+                }
+
                 let temp = directory.appendingPathComponent(".tidy-\(UUID().uuidString)")
                 defer { try? manager.removeItem(at: temp) }
                 try manager.copyItem(at: encoded, to: temp)
                 guard try digest(temp) == expectedDigest else { throw copyUnavailable }
                 try Task.checkCancellation()
 
-                for index in 0..<1_000 {
-                    let suffix = index == 0 ? "_tidy" : "_tidy_\(index + 1)"
-                    let output = directory.appendingPathComponent(base + suffix).appendingPathExtension(encoded.pathExtension)
-                    if manager.fileExists(atPath: output.path) { continue }
-                    try manager.moveItem(at: temp, to: output)
-                    let path = (file.path as NSString).deletingLastPathComponent
-                    let relative = path.isEmpty ? output.lastPathComponent : path + "/" + output.lastPathComponent
-                    return CleanupFile(url: output, path: relative, bytes: bytes, modified: nil, isCloudOnly: false)
-                }
-                throw AppError.saveFailed(String(localized: "There are too many copies with this name."))
+                let output = directory.appendingPathComponent(base + "_tidy").appendingPathExtension(encoded.pathExtension)
+                try manager.moveItem(at: temp, to: output)
+                return try snapshot(output)
             }
         }
         if let failure { throw failure }
@@ -142,30 +166,17 @@ enum FolderCompressor {
         return try outcome.get()
     }
 
-    private static func checkOriginal(_ file: CleanupFile, at url: URL, in folder: URL) throws {
-        try validateRegularFile(url, in: folder)
-        var fresh = url
-        fresh.removeAllCachedResourceValues()
-        let properties = try fresh.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        guard properties.fileSize.map(Int64.init) == file.bytes,
-              properties.contentModificationDate == file.modified else { throw sourceChanged }
-    }
-
-    private static func validateRegularFile(_ url: URL, in folder: URL) throws {
-        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        var fresh = url
-        fresh.removeAllCachedResourceValues()
-        let properties = try fresh.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
-        guard path.hasPrefix(root + "/"), properties.isSymbolicLink != true, properties.isRegularFile == true
-        else { throw folderUnavailable }
+    private static func outputStem(_ name: String) -> String? {
+        let stem = (name as NSString).deletingPathExtension
+        guard let marker = stem.range(of: "_tidy(?:_[0-9]+)?$", options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return String(stem[..<marker.lowerBound])
     }
 
     private static func fileSize(_ url: URL) throws -> Int64 {
         Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
     }
 
-    private static func digest(_ url: URL) throws -> SHA256.Digest {
+    private static func digest(_ url: URL) throws -> Data {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hash = SHA256()
@@ -173,7 +184,7 @@ enum FolderCompressor {
             try Task.checkCancellation()
             hash.update(data: data)
         }
-        return hash.finalize()
+        return Data(hash.finalize())
     }
 
     private static var folderUnavailable: AppError { .assetUnavailable }
