@@ -17,6 +17,7 @@ final class CompressionQueue {
         case pending
         case running(Double)
         case done(SavedCopy)
+        case optimized
         case skipped(String)
         case failed(String)
 
@@ -91,10 +92,12 @@ final class CompressionQueue {
 
     var savedBytes: Int64 { max(0, originalBytes - newBytes) }
 
-    var successfulOriginalIDs: Set<String> {
+    var evaluatedIDs: Set<String> {
         Set(jobs.compactMap { job in
-            if case .done = job.status { return job.id }
-            return nil
+            switch job.status {
+            case .done, .optimized: job.id
+            default: nil
+            }
         })
     }
 
@@ -123,10 +126,29 @@ final class CompressionQueue {
 
         task = Task { [weak self] in
             guard let self else { return }
+            let profile: CompressionProfile = switch mode {
+            case .photos(let settings): CompressionProfile(settings)
+            case .videos(let preset): .video(preset: preset.rawValue, keepLocation: keepLocation)
+            }
+            let filter = await CompressionHistory.shared.filter(library: self.library)
+            var noSavings: [(id: String, revision: Date?)] = []
             for index in self.jobs.indices {
                 if Task.isCancelled { break }
+                let item = self.jobs[index].item
+                if filter.excludes(id: item.id, revision: item.asset.modificationDate, profile: profile) {
+                    self.jobs[index].status = .optimized
+                    continue
+                }
                 await self.process(index: index, mode: mode, keepLocation: keepLocation)
+                if case .optimized = self.jobs[index].status {
+                    noSavings.append((item.id, item.asset.modificationDate))
+                    if noSavings.count >= 25 {
+                        await CompressionHistory.shared.recordNoSavings(noSavings, profile: profile)
+                        noSavings.removeAll(keepingCapacity: true)
+                    }
+                }
             }
+            await CompressionHistory.shared.recordNoSavings(noSavings, profile: profile)
             self.finish(cancelled: Task.isCancelled)
         }
     }
@@ -215,7 +237,7 @@ final class CompressionQueue {
         // Not worth replacing if we save less than 5 %.
         let originalBytes = item.isLivePhoto ? max(item.fileSize, Int64(original.count)) : Int64(original.count)
         if Double(compressed.data.count) >= Double(originalBytes) * 0.95 {
-            return .skipped(String(localized: "Already optimized"))
+            return .optimized
         }
         try StorageService().ensureSpace(for: Int64(compressed.data.count))
         updateProgress(item.id, 0.85)
@@ -236,7 +258,7 @@ final class CompressionQueue {
         defer { try? FileManager.default.removeItem(at: output.url) }
         try Task.checkCancellation()
         if item.fileSize > 0, Double(output.bytes) >= Double(item.fileSize) * 0.95 {
-            return .skipped(String(localized: "Already optimized"))
+            return .optimized
         }
         let copyID = try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
         return .done(.init(originalBytes: item.fileSize, newBytes: output.bytes, assetID: copyID))

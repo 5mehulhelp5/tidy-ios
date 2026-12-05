@@ -10,33 +10,48 @@ final class CandidateLoader {
     private(set) var items: [MediaItem] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
+    private var loadedProfile: CompressionProfile?
 
     @ObservationIgnored private let library = PhotoLibraryService.shared
+    @ObservationIgnored private var requestID: UUID?
 
-    func load(_ kind: Kind, force: Bool = false) async {
-        guard !isLoading, force || !hasLoaded else { return }
+    func isReady(for profile: CompressionProfile) -> Bool {
+        !isLoading && loadedProfile == profile
+    }
+
+    func load(_ kind: Kind, profile: CompressionProfile, force: Bool = false) async {
+        guard !Task.isCancelled, force || !isReady(for: profile) else { return }
+        let id = UUID()
+        requestID = id
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if requestID == id {
+                isLoading = false
+                requestID = nil
+            }
+        }
         let library = self.library
-        let records = await CompressionHistory.shared.entries()
-        let loaded: [MediaItem] = await Task.detached(priority: .utility) {
-            let alreadyCompressed = Set(CompressionHistory.available(records, library: library).map { $0.0.id })
+        let filter = await CompressionHistory.shared.filter(library: library)
+        guard requestID == id, !Task.isCancelled else { return }
+        let worker = Task.detached(priority: .utility) {
             let assets = library.fetchAssets(kind == .photos ? .image : .video, newestFirst: true)
             let minimum: Int64 = kind == .photos ? 1_000_000 : 10_000_000
             var result: [MediaItem] = []
             for asset in assets {
                 if Task.isCancelled { break }
-                if alreadyCompressed.contains(asset.localIdentifier) { continue }
+                if filter.excludes(id: asset.localIdentifier, revision: asset.modificationDate, profile: profile) { continue }
                 let resources = PHAssetResource.assetResources(for: asset)
-                // Skip files Tidy already produced so they are not compressed twice.
-                if resources.contains(where: { $0.originalFilename.contains("_tidy.") }) { continue }
+                if resources.contains(where: { CompressionHistory.isOutputFilename($0.originalFilename) }) { continue }
                 let size = library.fileSize(of: asset, resources: resources)
                 if size >= minimum { result.append(MediaItem(asset: asset, fileSize: size)) }
             }
             return result.sorted { $0.fileSize > $1.fileSize }
-        }.value
+        }
+        let loaded = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard requestID == id, !Task.isCancelled else { return }
         items = loaded
         hasLoaded = true
+        loadedProfile = profile
     }
 
     func remove(ids: Set<String>) {

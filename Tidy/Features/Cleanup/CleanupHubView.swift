@@ -59,12 +59,9 @@ struct CleanupHubView: View {
                             message: "Tidy needs access to your library to find duplicates, screenshots and large videos. Everything stays on your device."
                         )
                         PhotoAccessButton()
+                    } else if let progress = scanStore.progress {
+                        scanningView(progress)
                     } else if let result = scanStore.result {
-                        if let progress = scanStore.progress {
-                            ProgressView(value: progress.fraction) { Text("Updating previous scan…") }
-                                .cardStyle()
-                            Button("Cancel update", role: .cancel) { scanStore.cancelScan() }
-                        }
                         if scanStore.isLimitedAccess {
                             InfoBanner(
                                 systemImage: "info.circle.fill",
@@ -73,8 +70,6 @@ struct CleanupHubView: View {
                         }
                         summary
                         categories(result)
-                    } else if let progress = scanStore.progress {
-                        scanningView(progress)
                     } else {
                         EmptyStateView(
                             systemImage: "sparkle.magnifyingglass",
@@ -142,11 +137,6 @@ struct CleanupHubView: View {
             Text("Deleted items stay in Recently Deleted for 30 days. Empty it in Photos to free the space immediately.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            if scanStore.showingSavedResults {
-                Text("Saved results from the last scan").font(.footnote).foregroundStyle(.secondary)
-            } else if let count = scanStore.result?.reanalyzedPhotoCount {
-                Text("Photos reanalyzed in the last scan: \(count)").font(.footnote).foregroundStyle(.secondary)
-            }
         }
         .cardStyle()
     }

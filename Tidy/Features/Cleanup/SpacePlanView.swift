@@ -12,7 +12,7 @@ struct SpacePlanView: View {
     @State private var candidates: [SpacePlan.Candidate] = []
     @State private var builtInput: PlanInput?
     @State private var selection: Set<String> = []
-    @State private var completedCompression: Set<String> = []
+    @State private var compressionRevision = 0
     @State private var queue = CompressionQueue()
     @State private var showCompression = false
     @State private var confirmDelete = false
@@ -26,7 +26,8 @@ struct SpacePlanView: View {
         let protectFavorites: Bool
         let compressVideos: Bool
         let preset: VideoCompressionPreset
-        let completedCompression: Set<String>
+        let keepLocation: Bool
+        let compressionRevision: Int
     }
 
     private var target: Int64 {
@@ -40,18 +41,18 @@ struct SpacePlanView: View {
     private var input: PlanInput {
         PlanInput(date: scanStore.result?.finishedAt, revision: scanStore.resultRevision, target: target,
                   protectFavorites: protectFavorites, compressVideos: compressVideos, preset: settings.videoPreset,
-                  completedCompression: completedCompression)
+                  keepLocation: settings.keepLocation, compressionRevision: compressionRevision)
     }
 
     private var canApply: Bool {
-        builtInput == input && !scanStore.isScanning && !scanStore.showingSavedResults && !isDeleting
+        builtInput == input && !scanStore.isScanning && !isDeleting
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spacing) {
                 if let progress = scanStore.progress {
-                    ProgressView(value: progress.fraction) { Text("Updating Smart Scan…") }.cardStyle()
+                    ProgressView(value: progress.fraction) { Text(progress.message) }.cardStyle()
                     Button("Cancel Scan", role: .cancel) { scanStore.cancelScan() }
                 }
                 if case .failed(let message) = scanStore.state {
@@ -59,11 +60,10 @@ struct SpacePlanView: View {
                 }
                 if !scanStore.hasPhotoAccess {
                     PhotoAccessButton()
-                } else if scanStore.result == nil {
-                    if !scanStore.isScanning { scanButton }
-                } else {
+                } else if !scanStore.isScanning, scanStore.result == nil {
+                    scanButton
+                } else if !scanStore.isScanning {
                     goalCard
-                    if scanStore.showingSavedResults { scanButton }
                     if scanStore.isLimitedAccess {
                         InfoBanner(systemImage: "info.circle", text: "This plan covers the photos and videos you allowed Tidy to see.")
                     }
@@ -87,8 +87,8 @@ struct SpacePlanView: View {
             Text(error ?? "")
         }
         .sheet(isPresented: $showCompression, onDismiss: {
-            completedCompression.formUnion(queue.successfulOriginalIDs)
-            selection.subtract(queue.successfulOriginalIDs)
+            compressionRevision &+= 1
+            selection.subtract(queue.evaluatedIDs)
         }) {
             CompressionProgressView(queue: queue) { ids in
                 let bytes = queue.jobs.filter { ids.contains($0.id) }.reduce(Int64(0)) { $0 + $1.item.fileSize }
@@ -220,9 +220,12 @@ struct SpacePlanView: View {
         }
         candidates = []
         guard let result = scanStore.result else { selection = []; return }
+        let filter = input.compressVideos ? await CompressionHistory.shared.filter(library: .shared) : nil
+        let profile = CompressionProfile.video(preset: input.preset.rawValue, keepLocation: input.keepLocation)
+        guard !Task.isCancelled else { return }
         let updated = await Task.detached(priority: .utility) {
             SpacePlan.candidates(from: result, target: input.target, protectFavorites: input.protectFavorites,
-                                 compressVideos: input.compressVideos, preset: input.preset, excluding: input.completedCompression)
+                                 compressVideos: input.compressVideos, preset: input.preset, profile: profile, filter: filter)
         }.value
         guard !Task.isCancelled, self.input == input else { return }
         candidates = updated
