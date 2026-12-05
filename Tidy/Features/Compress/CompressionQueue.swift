@@ -138,6 +138,7 @@ final class CompressionQueue {
 
     /// Moves the successfully compressed originals to Recently Deleted (iOS confirms first).
     func deleteOriginals(_ selection: Set<String>? = nil) async throws -> Set<String> {
+        guard isFinished else { return [] }
         let ids = compressedOriginalIDs.filter { selection?.contains($0) ?? true }
         guard !ids.isEmpty else { return [] }
         let selected = Set(ids)
@@ -151,9 +152,10 @@ final class CompressionQueue {
         guard available == ids.count else {
             throw AppError.underlying(String(localized: "A compressed copy is unavailable in Photos. The originals were kept."))
         }
-        try await library.delete(ids: ids)
-        deletedOriginalIDs.formUnion(selected)
-        return selected
+        let removed = try await library.delete(ids: ids)
+        guard !removed.isEmpty else { throw AppError.assetUnavailable }
+        deletedOriginalIDs.formUnion(removed)
+        return removed
     }
 
     // MARK: Processing
@@ -186,7 +188,8 @@ final class CompressionQueue {
         try Task.checkCancellation()
 
         // Not worth replacing if we save less than 5 %.
-        if Double(compressed.data.count) >= Double(original.count) * 0.95 {
+        let originalBytes = item.isLivePhoto ? max(item.fileSize, Int64(original.count)) : Int64(original.count)
+        if Double(compressed.data.count) >= Double(originalBytes) * 0.95 {
             return .skipped(String(localized: "Already optimized"))
         }
         try StorageService().ensureSpace(for: Int64(compressed.data.count))
@@ -197,7 +200,7 @@ final class CompressionQueue {
             basedOn: item.asset,
             keepLocation: settings.keepLocation
         )
-        return .done(.init(originalBytes: Int64(original.count), newBytes: Int64(compressed.data.count), assetID: id))
+        return .done(.init(originalBytes: originalBytes, newBytes: Int64(compressed.data.count), assetID: id))
     }
 
     private func compressVideo(_ item: MediaItem, preset: VideoCompressionPreset, keepLocation: Bool) async throws -> Status {

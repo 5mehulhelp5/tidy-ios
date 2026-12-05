@@ -24,7 +24,8 @@ enum FilesFolderScanner {
     ]
     private static let chunkSize = 512 * 1024
 
-    static func scan(folder: URL, requiresAccess: Bool = true, progress: (String) -> Void = { _ in }) throws -> FilesFolderReport {
+    static func scan(folder: URL, requiresAccess: Bool = true, checkDuplicates: Bool = true,
+                     progress: (String) -> Void = { _ in }) throws -> FilesFolderReport {
         let accessed = folder.startAccessingSecurityScopedResource()
         guard accessed || !requiresAccess else {
             throw AppError.underlying(String(localized: "Tidy couldn’t access this folder. Choose the folder again."))
@@ -61,6 +62,7 @@ enum FilesFolderScanner {
             return result.sorted { $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.path < $1.path }
         }
 
+        guard checkDuplicates else { return FilesFolderReport(files: files, duplicates: [], skippedCount: skipped) }
         progress(String(localized: "Checking identical files…"))
         let comparable = files.filter { $0.bytes > 0 && !$0.isCloudOnly }
         var identical: [[CleanupFile]] = []
@@ -164,7 +166,7 @@ enum FilesFolderScanner {
         return try result.get()
     }
 
-    private static func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {
+    static func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {
         var coordinationError: NSError?
         var result: Result<Value, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { coordinatedURL in

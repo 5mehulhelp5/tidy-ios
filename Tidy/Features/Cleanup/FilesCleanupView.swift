@@ -156,7 +156,7 @@ struct FilesCleanupView: View {
     }
 }
 
-private struct FolderFilePreview: View {
+struct FolderFilePreview: View {
     let folder: URL
     let file: CleanupFile
     @State private var access: Bool?

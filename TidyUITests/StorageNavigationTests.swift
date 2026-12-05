@@ -19,5 +19,12 @@ final class StorageNavigationTests: XCTestCase {
         guard files.waitForExistence(timeout: 8) else { return XCTFail("The Clean tab did not show Files review.") }
         files.tap()
         XCTAssertTrue(app.buttons["Choose Folder"].waitForExistence(timeout: 8))
+
+        app.tabBars.buttons["Compress"].tap()
+        let folderCompression = app.descendants(matching: .any)["open-folder-compression"].firstMatch
+        guard folderCompression.waitForExistence(timeout: 8) else { return XCTFail("Compress did not offer the Files workflow.") }
+        folderCompression.tap()
+        XCTAssertTrue(app.navigationBars["Compress Files"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Choose Folder"].exists)
     }
 }

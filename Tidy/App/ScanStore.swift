@@ -170,9 +170,9 @@ final class ScanStore {
     @discardableResult
     func delete(ids: Set<String>) async throws -> Int64 {
         guard !ids.isEmpty else { return 0 }
-        let bytes = bytes(for: ids)
-        try await library.delete(ids: Array(ids))
-        applyExternalDeletion(ids, movedBytes: bytes)
+        let removed = try await library.delete(ids: Array(ids))
+        let bytes = bytes(for: removed)
+        applyExternalDeletion(removed, movedBytes: bytes)
         lastFreedBytes = bytes
         return bytes
     }
