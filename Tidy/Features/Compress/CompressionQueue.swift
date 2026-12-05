@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Photos
 import UIKit
 
 /// Runs a batch of photo or video compressions one at a time, tracking per-item status.
@@ -27,7 +28,7 @@ final class CompressionQueue {
         }
     }
 
-    struct SavedCopy: Equatable {
+    struct SavedCopy: Codable, Equatable, Sendable {
         let originalBytes: Int64
         let newBytes: Int64
         let assetID: String?
@@ -136,6 +137,18 @@ final class CompressionQueue {
         task.cancel()
     }
 
+    func restoreSavedResults() async {
+        let entries = await CompressionHistory.shared.entries()
+        let available = await Task.detached(priority: .utility) { [library] in
+            CompressionHistory.available(entries, library: library)
+        }.value
+        jobs = available.map { item, record in
+            Job(item: item, status: .done(record.copy))
+        }
+        deletedOriginalIDs = []
+        isFinished = true
+    }
+
     /// Moves the successfully compressed originals to Recently Deleted (iOS confirms first).
     func deleteOriginals(_ selection: Set<String>? = nil) async throws -> Set<String> {
         guard isFinished else { return [] }
@@ -152,9 +165,18 @@ final class CompressionQueue {
         guard available == ids.count else {
             throw AppError.underlying(String(localized: "A compressed copy is unavailable in Photos. The originals were kept."))
         }
+        let originals = await Task.detached(priority: .userInitiated) { [library] in library.assets(withIDs: ids) }.value
+        let snapshots = Dictionary(uniqueKeysWithValues: jobs.filter { selected.contains($0.id) }.map { ($0.id, $0.item) })
+        guard originals.allSatisfy({ original in
+            guard let snapshot = snapshots[original.localIdentifier] else { return false }
+            return snapshot.asset.modificationDate == original.modificationDate
+        }) else {
+            throw AppError.underlying(String(localized: "An original changed after compression. It was kept."))
+        }
         let removed = try await library.delete(ids: ids)
         guard !removed.isEmpty else { throw AppError.assetUnavailable }
         deletedOriginalIDs.formUnion(removed)
+        await CompressionHistory.shared.remove(removed)
         return removed
     }
 
@@ -169,6 +191,9 @@ final class CompressionQueue {
                 jobs[index].status = try await compressPhoto(item, settings: settings)
             case .videos(let preset):
                 jobs[index].status = try await compressVideo(item, preset: preset, keepLocation: keepLocation)
+            }
+            if case .done(let copy) = jobs[index].status, copy.assetID != nil {
+                await CompressionHistory.shared.record(id: item.id, revision: item.asset.modificationDate, copy: copy)
             }
         } catch {
             let wrapped = AppError.wrap(error)
