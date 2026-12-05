@@ -100,7 +100,7 @@ struct AssetThumbnailView: View {
         if let date = item.creationDate { parts.append(date.formatted(date: .abbreviated, time: .shortened)) }
         if item.fileSize > 0 { parts.append(ByteFormatter.string(item.fileSize)) }
         if let badge { parts.append(badge) }
-        if showsSelection { parts.append(isSelected ? String(localized: "Selected for deletion") : String(localized: "Kept")) }
+        if showsSelection { parts.append(isSelected ? String(localized: "Selected") : String(localized: "Not selected")) }
         return parts.joined(separator: ", ")
     }
 

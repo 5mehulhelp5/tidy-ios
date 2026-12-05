@@ -137,8 +137,8 @@ struct AssetGridReviewView: View {
     }
 
     private func deleteSelection() {
-        let ids = selection
-        guard !ids.isEmpty else { return }
+        let ids = selection.intersection(items.map(\.id))
+        guard !ids.isEmpty, !isDeleting else { return }
         isDeleting = true
         Task {
             defer { isDeleting = false }

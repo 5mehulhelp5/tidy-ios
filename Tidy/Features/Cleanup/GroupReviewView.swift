@@ -14,10 +14,22 @@ struct GroupReviewView: View {
     @State private var showWipeWarning = false
     @State private var deletedCount = 0
     @State private var toast: String?
+    @State private var comparison: Comparison?
+
+    private struct Comparison: Identifiable {
+        let group: MediaGroup
+        let keeper: MediaItem
+        let other: MediaItem
+        var id: String { other.id }
+    }
 
     private var groups: [MediaGroup] {
         guard let result = scanStore.result else { return [] }
         return kind == .duplicate ? result.duplicates : result.similar
+    }
+
+    private var reviewableIDs: Set<String> {
+        Set(groups.flatMap { $0.items.map(\.id) })
     }
 
     private var selectedBytes: Int64 {
@@ -89,11 +101,30 @@ struct GroupReviewView: View {
             }
         }
         .overlay(alignment: .top) { ToastView(message: $toast) }
+        .sheet(item: $comparison) { pair in
+            NavigationStack {
+                MediaComparisonView(first: pair.keeper, second: pair.other, firstTitle: "Current Keeper", secondTitle: "Other Copy")
+                    .navigationTitle("Compare Photos")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { comparison = nil }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Keep Other Copy") {
+                                makeKeeper(pair.other, in: pair.group)
+                                comparison = nil
+                            }
+                        }
+                    }
+            }
+        }
         .onAppear {
             guard !didInitializeSelection else { return }
             didInitializeSelection = true
             selectSuggested()
         }
+        .onChange(of: reviewableIDs) { _, ids in selection.formIntersection(ids) }
         .alert("Delete every copy?", isPresented: $showWipeWarning) {
             Button("Delete", role: .destructive) { deleteSelection() }
             Button("Cancel", role: .cancel) {}
@@ -135,8 +166,13 @@ struct GroupReviewView: View {
                 .controlSize(.small)
             }
 
+            Button("Compare Photos", systemImage: "rectangle.split.2x1") {
+                if let other = group.items.first(where: { $0.id != group.keeperID }) { compare(other, in: group) }
+            }
+            .buttonStyle(.bordered)
+
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                LazyHStack(spacing: 10) {
                     ForEach(group.items) { item in
                         let isKeeper = item.id == group.keeperID
                         AssetThumbnailView(
@@ -147,9 +183,12 @@ struct GroupReviewView: View {
                             badgeColor: .green
                         )
                         .frame(width: 128, height: 128)
+                        .accessibilityAddTraits(.isButton)
                         .onTapGesture { toggle(item.id) }
+                        .accessibilityAction { toggle(item.id) }
                         .contextMenu {
                             if !isKeeper {
+                                Button("Compare with keeper", systemImage: "rectangle.split.2x1") { compare(item, in: group) }
                                 Button("Keep this one", systemImage: "star") { makeKeeper(item, in: group) }
                             }
                             Button(selection.contains(item.id) ? "Don’t delete" : "Delete",
@@ -179,16 +218,22 @@ struct GroupReviewView: View {
     }
 
     private func makeKeeper(_ item: MediaItem, in group: MediaGroup) {
-        var updated = group
+        guard var updated = groups.first(where: { $0.id == group.id }),
+              updated.items.contains(where: { $0.id == item.id }) else { return }
         updated.keeperID = item.id
         scanStore.update(group: updated)
         selection.remove(item.id)
         selection.formUnion(updated.redundantIDs)
     }
 
+    private func compare(_ other: MediaItem, in group: MediaGroup) {
+        guard let keeper = group.items.first(where: { $0.id == group.keeperID }) else { return }
+        comparison = Comparison(group: group, keeper: keeper, other: other)
+    }
+
     private func deleteSelection() {
-        let ids = selection
-        guard !ids.isEmpty else { return }
+        let ids = selection.intersection(reviewableIDs)
+        guard !ids.isEmpty, !isDeleting else { return }
         isDeleting = true
         Task {
             defer { isDeleting = false }

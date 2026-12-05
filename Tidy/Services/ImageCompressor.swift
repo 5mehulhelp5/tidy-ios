@@ -105,6 +105,11 @@ struct CompressedImage: Sendable {
 /// decodes directly at the target size, so a 48 MP photo never has to be fully decoded when
 /// it is being reduced.
 enum ImageCompressor {
+    static func compressOffMain(_ data: Data, settings: ImageCompressionSettings) async throws -> CompressedImage {
+        try Task.checkCancellation()
+        return try compress(data, settings: settings)
+    }
+
     static func compress(_ data: Data, settings: ImageCompressionSettings) throws -> CompressedImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0 else {

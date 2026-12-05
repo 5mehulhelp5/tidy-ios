@@ -10,79 +10,92 @@ struct PhotoCompressView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 6)]
 
+    private var imageSettings: ImageCompressionSettings {
+        ImageCompressionSettings(preset: settings.imagePreset, format: settings.imageFormat, keepLocation: settings.keepLocation)
+    }
+
+    private var profile: CompressionProfile { CompressionProfile(imageSettings) }
+
     private var selectedItems: [MediaItem] {
         loader.items.filter { selection.contains($0.id) }
     }
 
     var body: some View {
         @Bindable var settings = settings
+        let activeProfile = profile
         Group {
             if loader.isLoading && !loader.hasLoaded {
                 ProgressView("Finding your largest photos…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loader.items.isEmpty {
-                EmptyStateView(
-                    systemImage: "photo",
-                    title: "Nothing to compress",
-                    message: "Photos over 1 MB will show up here, largest first."
-                )
-                .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(spacing: Theme.spacing) {
                         optionsCard(preset: $settings.imagePreset, format: $settings.imageFormat)
-                        estimateCard
-                        if selectedItems.contains(where: \.isLivePhoto) {
-                            InfoBanner(
-                                systemImage: "livephoto",
-                                text: "Compressed Live Photos are saved as still photos. The motion part is not kept.",
-                                color: .orange
+                        if !loader.isReady(for: activeProfile) {
+                            ProgressView("Checking photos for these settings…").padding()
+                        } else if loader.items.isEmpty {
+                            EmptyStateView(
+                                systemImage: "photo",
+                                title: "Nothing to compress",
+                                message: "Eligible photos over 1 MB appear here. You can try a different quality or format."
                             )
-                        }
-                        LazyVGrid(columns: columns, spacing: 6) {
-                            ForEach(loader.items) { item in
-                                AssetThumbnailView(
-                                    item: item,
-                                    isSelected: selection.contains(item.id),
-                                    showsSelection: true
-                                )
-                                .onTapGesture { toggle(item.id) }
-                            }
+                        } else {
+                            candidates
                         }
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 100)
                 }
-                .refreshable { await loader.load(.photos, force: true) }
+                .refreshable { await loader.load(.photos, profile: activeProfile, force: true) }
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if !loader.items.isEmpty {
+            if loader.isReady(for: activeProfile), !loader.items.isEmpty {
                 ActionBar {
                     PrimaryButton(
                         title: selection.isEmpty ? "Select photos to compress" : "Compress \(selection.count) photos",
                         systemImage: "arrow.down.right.and.arrow.up.left",
                         isDisabled: selection.isEmpty
                     ) {
-                        let imageSettings = ImageCompressionSettings(
-                            preset: settings.imagePreset,
-                            format: settings.imageFormat,
-                            keepLocation: settings.keepLocation
-                        )
-                        queue.start(items: selectedItems, mode: .photos(imageSettings), keepLocation: settings.keepLocation)
+                        let batch = selectedItems
+                        guard !batch.isEmpty else { return }
+                        selection.removeAll()
+                        queue.start(items: batch, mode: .photos(imageSettings), keepLocation: settings.keepLocation)
                         showProgress = true
                     }
                 }
             }
         }
-        .task { await loader.load(.photos) }
+        .task(id: activeProfile) { await loader.load(.photos, profile: activeProfile) }
+        .onChange(of: activeProfile) { selection.removeAll() }
+        .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
-            Task { await loader.load(.photos, force: true) }
+            loader.remove(ids: queue.evaluatedIDs)
+            Task { await loader.load(.photos, profile: profile, force: true) }
         }) {
-            CompressionProgressView(queue: queue) { deleted in
+            CompressionProgressView(queue: queue, promptsForOriginalRemoval: true) { deleted in
                 loader.remove(ids: deleted)
                 scanStore.applyExternalDeletion(deleted)
+            }
+        }
+    }
+
+    @ViewBuilder private var candidates: some View {
+        estimateCard
+        if selectedItems.contains(where: \.isLivePhoto) {
+            InfoBanner(
+                systemImage: "livephoto",
+                text: "Compressed Live Photos are saved as still photos. The motion part is not kept.",
+                color: .orange
+            )
+        }
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(loader.items) { item in
+                Button { toggle(item.id) } label: {
+                    AssetThumbnailView(item: item, isSelected: selection.contains(item.id), showsSelection: true)
+                }
+                .buttonStyle(.plain)
             }
         }
     }

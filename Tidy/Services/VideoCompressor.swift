@@ -125,9 +125,19 @@ struct VideoCompressor: Sendable {
         keepLocation: Bool,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> VideoCompressionOutput {
+        let asset = try await library.avAsset(for: item.asset)
+        return try await compress(asset: asset, preset: preset, keepLocation: keepLocation, progress: progress)
+    }
+
+    func compress(
+        asset: AVAsset,
+        preset: VideoCompressionPreset,
+        keepLocation: Bool,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> VideoCompressionOutput {
         let flag = CancellationFlag()
         return try await withTaskCancellationHandler {
-            try await run(item: item, preset: preset, keepLocation: keepLocation, flag: flag, progress: progress)
+            try await run(asset: asset, preset: preset, keepLocation: keepLocation, flag: flag, progress: progress)
         } onCancel: {
             flag.cancel()
         }
@@ -136,13 +146,12 @@ struct VideoCompressor: Sendable {
     // MARK: - Pipeline
 
     private func run(
-        item: MediaItem,
+        asset: AVAsset,
         preset: VideoCompressionPreset,
         keepLocation: Bool,
         flag: CancellationFlag,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> VideoCompressionOutput {
-        let asset = try await library.avAsset(for: item.asset)
         try Task.checkCancellation()
 
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -156,6 +165,7 @@ struct VideoCompressor: Sendable {
         let descriptions = try await videoTrack.load(.formatDescriptions)
         let duration = try await asset.load(.duration)
         let sourceMetadata = try await asset.load(.metadata)
+        try Task.checkCancellation()
 
         let transfer = descriptions.first.flatMap {
             CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction)
@@ -178,6 +188,10 @@ struct VideoCompressor: Sendable {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("tidy-\(UUID().uuidString)")
             .appendingPathExtension("mov")
+        var keepOutput = false
+        defer {
+            if !keepOutput { try? FileManager.default.removeItem(at: outputURL) }
+        }
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = true
@@ -185,7 +199,12 @@ struct VideoCompressor: Sendable {
 
         // Video
         var videoSettings = Self.videoSettings(plan: plan, codec: .hevc, isHDR: isHDR, isPQ: isPQ)
-        if !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
+        #if targetEnvironment(simulator)
+        let useHEVC = isHDR
+        #else
+        let useHEVC = true
+        #endif
+        if !useHEVC || !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
             guard !isHDR else { throw AppError.encodingFailed(String(localized: "HDR encoding isn’t supported on this device.")) }
             Log.compression.notice("HEVC unavailable, falling back to H.264")
             videoSettings = Self.videoSettings(plan: plan, codec: .h264, isHDR: false, isPQ: false)
@@ -200,7 +219,12 @@ struct VideoCompressor: Sendable {
         videoOutput.alwaysCopiesSampleData = false
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false
-        videoInput.transform = transform
+        let outputSize = CGSize(width: plan.width, height: plan.height)
+        let outputBounds = CGRect(origin: .zero, size: outputSize).applying(transform)
+        var outputTransform = transform
+        outputTransform.tx -= outputBounds.minX
+        outputTransform.ty -= outputBounds.minY
+        videoInput.transform = outputTransform
 
         guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else {
             throw AppError.encodingFailed(String(localized: "The video track can’t be re-encoded."))
@@ -250,13 +274,16 @@ struct VideoCompressor: Sendable {
         writer.startSession(atSourceTime: .zero)
 
         let throttle = ProgressThrottle()
+        let appendFailed = CancellationFlag()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             for (index, pair) in pairs.enumerated() {
                 let (input, output, reportsProgress) = pair
                 let queue = DispatchQueue(label: "tidy.video.pump.\(index)", qos: .userInitiated)
                 group.enter()
-                Self.pump(input: input, output: output, queue: queue, flag: flag) { time in
+                Self.pump(input: input, output: output, queue: queue, appendFailed: appendFailed, shouldStop: {
+                    flag.isCancelled || appendFailed.isCancelled || reader.status == .failed || writer.status != .writing
+                }, canFinish: { writer.status == .writing }) { time in
                     guard reportsProgress, throttle.shouldEmit() else { return }
                     progress(min(0.99, max(0, CMTimeGetSeconds(time) / durationSeconds)))
                 } completion: {
@@ -269,7 +296,6 @@ struct VideoCompressor: Sendable {
         func discard() {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: outputURL)
         }
 
         if flag.isCancelled {
@@ -286,18 +312,25 @@ struct VideoCompressor: Sendable {
             discard()
             throw AppError.encodingFailed(message)
         }
+        if appendFailed.isCancelled {
+            discard()
+            throw AppError.encodingFailed(String(localized: "A media frame couldn’t be written."))
+        }
 
         await writer.finishWriting()
+        try Task.checkCancellation()
         guard writer.status == .completed else {
             let message = writer.error?.localizedDescription ?? "finish"
-            try? FileManager.default.removeItem(at: outputURL)
             throw AppError.encodingFailed(message)
         }
 
         let attributes = try FileManager.default.attributesOfItem(atPath: outputURL.path)
-        let bytes = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        guard let bytes = (attributes[.size] as? NSNumber)?.int64Value, bytes > 0 else {
+            throw AppError.encodingFailed(String(localized: "The encoder produced an empty file."))
+        }
+        keepOutput = true
         progress(1)
-        Log.compression.info("Video compressed \(item.fileSize) → \(bytes) bytes")
+        Log.compression.info("Video compressed to \(bytes) bytes")
         return VideoCompressionOutput(url: outputURL, bytes: bytes)
     }
 
@@ -307,23 +340,33 @@ struct VideoCompressor: Sendable {
         input: AVAssetWriterInput,
         output: AVAssetReaderOutput,
         queue: DispatchQueue,
-        flag: CancellationFlag,
+        appendFailed: CancellationFlag,
+        shouldStop: @escaping () -> Bool,
+        canFinish: @escaping () -> Bool,
         onSample: @escaping (CMTime) -> Void,
         completion: @escaping () -> Void
     ) {
         let once = ResumeOnce()
+        let watchdog = DispatchSource.makeTimerSource(queue: queue)
         func finish() {
-            input.markAsFinished()
-            if once.claim() { completion() }
+            guard once.claim() else { return }
+            watchdog.setEventHandler(handler: nil)
+            watchdog.cancel()
+            if canFinish() { input.markAsFinished() }
+            completion()
         }
+        // A writer that stops accepting samples may never invoke its readiness callback again.
+        watchdog.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(200))
+        watchdog.setEventHandler { if shouldStop() { finish() } }
         input.requestMediaDataWhenReady(on: queue) {
             while input.isReadyForMoreMediaData {
-                if flag.isCancelled { finish(); return }
+                if shouldStop() { finish(); return }
                 guard let buffer = output.copyNextSampleBuffer() else { finish(); return }
                 onSample(CMSampleBufferGetPresentationTimeStamp(buffer))
-                if !input.append(buffer) { finish(); return }
+                if !input.append(buffer) { appendFailed.cancel(); finish(); return }
             }
         }
+        watchdog.resume()
     }
 
     private static func videoSettings(

@@ -16,13 +16,15 @@ struct PrimaryButton: View {
                 } else if let systemImage {
                     Image(systemName: systemImage)
                 }
-                Text(title).fontWeight(.semibold)
+                Text(title).fontWeight(.semibold).multilineTextAlignment(.center)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 54)
             .foregroundStyle(.white)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(isDisabled ? AnyShapeStyle(Color.gray.opacity(0.4)) : AnyShapeStyle(Theme.brandGradient))
+                    .fill(isDisabled || isLoading ? AnyShapeStyle(Color.gray.opacity(0.4)) : AnyShapeStyle(Theme.buttonGradient))
             )
             .shadow(color: Theme.brandStart.opacity(isDisabled ? 0 : 0.3), radius: 12, y: 6)
         }
@@ -42,8 +44,10 @@ struct DestructiveButton: View {
         Button(role: .destructive, action: action) {
             HStack(spacing: 10) {
                 if isLoading { ProgressView().tint(.white) } else { Image(systemName: "trash") }
-                Text(title).fontWeight(.semibold)
+                Text(title).fontWeight(.semibold).multilineTextAlignment(.center)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 54)
             .foregroundStyle(.white)
             .background(
@@ -57,10 +61,12 @@ struct DestructiveButton: View {
 }
 
 struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 

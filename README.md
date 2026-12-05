@@ -5,14 +5,18 @@ A native SwiftUI app for iOS 17+ that frees storage and shows the iPhone's healt
 | Feature | What it really does |
 |---|---|
 | **Smart Scan** | Analyzes the whole photo library on-device and reports how much space can be freed. |
+| **Free Up Space** | Builds a reviewable plan for a storage goal using duplicate photos, old screenshots and large videos. It protects favorites by default. |
 | **Duplicate photos** | Perceptual hashing (64-bit dHash) and multi-index hashing find exact and re-saved copies. It picks the best copy to keep: favorite, then edited, then highest resolution, then largest file, then oldest. |
 | **Similar photos** | Apple Vision feature prints compare bursts and retakes taken within a time window. Sensitivity can be changed. |
 | **Screenshots / Large videos** | Lists to review and remove in bulk, sorted by size or date. |
 | **Photo compression** | ImageIO re-encodes photos to HEIC or JPEG with optional downscaling. Date, location, favorite flag and EXIF are kept. |
 | **Video compression** | HEVC re-encode with AVAssetReader/AVAssetWriter and explicit bitrate control (1080p / 720p / 540p). HDR (HLG, Dolby Vision, PQ) stays HDR through a 10-bit Main10 pipeline. Usually 60–80% smaller. |
+| **Media comparison** | Zoom in on two duplicate photos, or compare a compression result with its original before removing anything. |
+| **Clean Downloads in Files** | Uses the iOS folder picker to scope access. Lists large files and verifies exact copies byte for byte. Previews are available in Tidy, and removal takes place in Files. |
 | **Live monitor** | System memory breakdown, memory-pressure level, CPU load, thermal state, battery, Low Power Mode and storage, with a 60-second chart. |
 | **Phone health score** | A 0–100 score from free storage, memory pressure, temperature and reclaimable clutter. |
 | **Cache** | Measures and clears Tidy's own caches and temp files. |
+| **Unused apps** | Reviews last-used dates from selected English iPhone Storage screenshots on-device and shows apps unused for six months or never opened. Offload the apps you choose in iPhone Storage. |
 | **Speed-up checklist** | Context-aware tips that actually help, such as low storage, heat, Low Power Mode, updates and battery health. |
 
 Deletions go through iOS's own confirmation sheet and land in **Recently Deleted** for 30 days. Originals are never removed unless the user confirms.
@@ -109,7 +113,7 @@ TidyTests/          Unit tests for hashing, clustering, keeper choice, compressi
 
 ### Engineering notes
 
-- **Concurrency:** Swift concurrency throughout. Scanning uses a bounded task group (6 analyses in flight), so memory stays flat on libraries with 50k+ photos. Cancellation is wired into AVFoundation callbacks through a lock-protected flag.
+- **Concurrency:** Scanning runs off the main actor with up to three photo analyses in flight. Cancellation stops new work, cancels outstanding PhotoKit requests and preserves the last completed results.
 - **Scaling:** Exact duplicates use multi-index hashing, which is near-linear, not O(n²). Vision feature prints are computed only for photos that have a time-neighbor, which skips most of a typical library.
 - **Memory:** ImageIO decodes straight to the target size, so a 48 MP photo is never fully decoded when it is being downscaled. Video frames are not copied (`alwaysCopiesSampleData = false`).
 - **Safety:** A compressed result that saves under 5% is discarded. Compressed copies are saved before any original is deleted, and Tidy's own outputs (`*_tidy.*`) are never re-compressed. A free-space check runs before video encoding.
@@ -128,6 +132,6 @@ TidyTests/          Unit tests for hashing, clustering, keeper choice, compressi
 
 ## Known limitations
 
-- `PHAssetResource` file sizes are read with the KVC key `fileSize`, the only way to get sizes without downloading originals. Many App Store apps use it, but it isn't formally documented.
+- On iOS 27, Tidy uses `PHAssetResource.dataSize` when available. Older systems and resources without a public size use the guarded legacy `fileSize` lookup. If size is unavailable, the app cannot rank that item by size.
 - Compressed Live Photos are saved as still photos. The UI warns about this before compressing.
 - iCloud-only originals are downloaded when they are compressed, so this needs a network connection.

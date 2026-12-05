@@ -12,8 +12,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.3.2"
+    CURRENT_PROJECT_VERSION: "6"
     SWIFT_STRICT_CONCURRENCY: minimal
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
@@ -68,6 +68,10 @@ targets:
     platform: iOS
     sources:
       - path: TidyTests
+        excludes:
+          - Fixtures
+      - path: TidyTests/Fixtures/CompressionInput.mov
+        buildPhase: resources
     dependencies:
       - target: Tidy
     settings:
@@ -75,12 +79,26 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.yourcompany.tidy.tests
 
+  TidyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: TidyUITests
+    dependencies:
+      - target: Tidy
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.yourcompany.tidy.uitests
+        TEST_TARGET_NAME: Tidy
+
 schemes:
   Tidy:
     build:
       targets:
         Tidy: all
         TidyTests: [test]
+        TidyUITests: [test]
     run:
       config: Debug
     test:
@@ -88,5 +106,6 @@ schemes:
       gatherCoverageData: true
       targets:
         - TidyTests
+        - TidyUITests
     archive:
       config: Release

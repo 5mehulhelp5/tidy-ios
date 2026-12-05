@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Photos
 import UIKit
 
 /// Runs a batch of photo or video compressions one at a time, tracking per-item status.
@@ -15,7 +16,8 @@ final class CompressionQueue {
     enum Status: Equatable {
         case pending
         case running(Double)
-        case done(newBytes: Int64)
+        case done(SavedCopy)
+        case optimized
         case skipped(String)
         case failed(String)
 
@@ -27,6 +29,12 @@ final class CompressionQueue {
         }
     }
 
+    struct SavedCopy: Codable, Equatable, Sendable {
+        let originalBytes: Int64
+        let newBytes: Int64
+        let assetID: String?
+    }
+
     struct Job: Identifiable, Equatable {
         let item: MediaItem
         var status: Status = .pending
@@ -35,12 +43,14 @@ final class CompressionQueue {
 
     private(set) var jobs: [Job] = []
     private(set) var isRunning = false
+    private(set) var isCancelling = false
     private(set) var isFinished = false
     private(set) var wasCancelled = false
-    private(set) var originalsDeleted = false
+    private(set) var deletedOriginalIDs: Set<String> = []
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var isDeletingOriginals = false
     @ObservationIgnored private let library: PhotoLibraryService
     @ObservationIgnored private let videoCompressor: VideoCompressor
 
@@ -68,7 +78,7 @@ final class CompressionQueue {
     var originalBytes: Int64 {
         var total: Int64 = 0
         for job in jobs {
-            if case .done = job.status { total += job.item.fileSize }
+            if case .done(let copy) = job.status { total += copy.originalBytes }
         }
         return total
     }
@@ -76,15 +86,27 @@ final class CompressionQueue {
     var newBytes: Int64 {
         var total: Int64 = 0
         for job in jobs {
-            if case .done(let bytes) = job.status { total += bytes }
+            if case .done(let copy) = job.status { total += copy.newBytes }
         }
         return total
     }
 
     var savedBytes: Int64 { max(0, originalBytes - newBytes) }
 
+    var evaluatedIDs: Set<String> {
+        Set(jobs.compactMap { job in
+            switch job.status {
+            case .done, .optimized: job.id
+            default: nil
+            }
+        })
+    }
+
     var compressedOriginalIDs: [String] {
-        jobs.compactMap { if case .done = $0.status { return $0.id } else { return nil } }
+        jobs.compactMap { job in
+            guard case .done(let copy) = job.status, copy.assetID != nil, !deletedOriginalIDs.contains(job.id) else { return nil }
+            return job.id
+        }
     }
 
     var currentJob: Job? {
@@ -94,35 +116,93 @@ final class CompressionQueue {
     // MARK: Control
 
     func start(items: [MediaItem], mode: Mode, keepLocation: Bool) {
-        guard !isRunning else { return }
+        guard !items.isEmpty, !isRunning else { return }
         jobs = items.map { Job(item: $0) }
         isRunning = true
+        isCancelling = false
         isFinished = false
         wasCancelled = false
-        originalsDeleted = false
+        deletedOriginalIDs = []
         beginBackgroundWork()
 
         task = Task { [weak self] in
             guard let self else { return }
+            let profile: CompressionProfile = switch mode {
+            case .photos(let settings): CompressionProfile(settings)
+            case .videos(let preset): .video(preset: preset.rawValue, keepLocation: keepLocation)
+            }
+            let filter = await CompressionHistory.shared.filter(library: self.library)
+            var noSavings: [(id: String, revision: Date?)] = []
             for index in self.jobs.indices {
                 if Task.isCancelled { break }
+                let item = self.jobs[index].item
+                if filter.excludes(id: item.id, revision: item.asset.modificationDate, profile: profile) {
+                    self.jobs[index].status = .optimized
+                    continue
+                }
                 await self.process(index: index, mode: mode, keepLocation: keepLocation)
+                if case .optimized = self.jobs[index].status {
+                    noSavings.append((item.id, item.asset.modificationDate))
+                    if noSavings.count >= 25 {
+                        await CompressionHistory.shared.recordNoSavings(noSavings, profile: profile)
+                        noSavings.removeAll(keepingCapacity: true)
+                    }
+                }
             }
+            await CompressionHistory.shared.recordNoSavings(noSavings, profile: profile)
             self.finish(cancelled: Task.isCancelled)
         }
     }
 
     func cancel() {
-        task?.cancel()
+        guard let task, !isCancelling else { return }
+        isCancelling = true
+        task.cancel()
+    }
+
+    func restoreSavedResults() async {
+        let entries = await CompressionHistory.shared.entries()
+        let available = await Task.detached(priority: .utility) { [library] in
+            CompressionHistory.available(entries, library: library)
+        }.value
+        jobs = available.map { item, record in
+            Job(item: item, status: .done(record.copy))
+        }
+        deletedOriginalIDs = []
+        isFinished = true
     }
 
     /// Moves the successfully compressed originals to Recently Deleted (iOS confirms first).
-    func deleteOriginals() async throws -> Set<String> {
-        let ids = compressedOriginalIDs
+    func deleteOriginals(_ selection: Set<String>? = nil) async throws -> Set<String> {
+        guard isFinished, !isDeletingOriginals else { return [] }
+        let ids = compressedOriginalIDs.filter { selection?.contains($0) ?? true }
         guard !ids.isEmpty else { return [] }
-        try await library.delete(ids: ids)
-        originalsDeleted = true
-        return Set(ids)
+        isDeletingOriginals = true
+        defer { isDeletingOriginals = false }
+        let selected = Set(ids)
+        let copyIDs = jobs.compactMap { job -> String? in
+            guard selected.contains(job.id), case .done(let copy) = job.status else { return nil }
+            return copy.assetID
+        }
+        let available = await Task.detached(priority: .userInitiated) { [library] in
+            library.assets(withIDs: copyIDs).count
+        }.value
+        guard available == ids.count else {
+            throw AppError.underlying(String(localized: "A compressed copy is unavailable in Photos. The originals were kept."))
+        }
+        let originals = await Task.detached(priority: .userInitiated) { [library] in library.assets(withIDs: ids) }.value
+        let snapshots = Dictionary(uniqueKeysWithValues: jobs.filter { selected.contains($0.id) }.map { ($0.id, $0.item) })
+        guard originals.allSatisfy({ original in
+            guard let snapshot = snapshots[original.localIdentifier] else { return false }
+            return snapshot.asset.modificationDate == original.modificationDate
+        }) else {
+            throw AppError.underlying(String(localized: "An original changed after compression. It was kept."))
+        }
+        let removed = try await library.delete(ids: ids)
+        guard !removed.isEmpty else { throw AppError.assetUnavailable }
+        deletedOriginalIDs.formUnion(removed)
+        await CompressionHistory.shared.remove(removed)
+        return removed
     }
 
     // MARK: Processing
@@ -135,7 +215,10 @@ final class CompressionQueue {
             case .photos(let settings):
                 jobs[index].status = try await compressPhoto(item, settings: settings)
             case .videos(let preset):
-                jobs[index].status = try await compressVideo(item, index: index, preset: preset, keepLocation: keepLocation)
+                jobs[index].status = try await compressVideo(item, preset: preset, keepLocation: keepLocation)
+            }
+            if case .done(let copy) = jobs[index].status, copy.assetID != nil {
+                await CompressionHistory.shared.record(id: item.id, revision: item.asset.modificationDate, copy: copy)
             }
         } catch {
             let wrapped = AppError.wrap(error)
@@ -151,41 +234,37 @@ final class CompressionQueue {
         try Task.checkCancellation()
         updateProgress(item.id, 0.5)
 
-        let compressed = try await Task.detached(priority: .userInitiated) {
-            try ImageCompressor.compress(original, settings: settings)
-        }.value
+        let compressed = try await ImageCompressor.compressOffMain(original, settings: settings)
         try Task.checkCancellation()
 
         // Not worth replacing if we save less than 5 %.
-        if Double(compressed.data.count) >= Double(original.count) * 0.95 {
-            return .skipped(String(localized: "Already optimized"))
+        let originalBytes = item.isLivePhoto ? max(item.fileSize, Int64(original.count)) : Int64(original.count)
+        if Double(compressed.data.count) >= Double(originalBytes) * 0.95 {
+            return .optimized
         }
+        try StorageService().ensureSpace(for: Int64(compressed.data.count))
         updateProgress(item.id, 0.85)
-        try await library.saveImage(
+        let id = try await library.saveImage(
             data: compressed.data,
             fileExtension: compressed.format.fileExtension,
             basedOn: item.asset,
             keepLocation: settings.keepLocation
         )
-        return .done(newBytes: Int64(compressed.data.count))
+        return .done(.init(originalBytes: originalBytes, newBytes: Int64(compressed.data.count), assetID: id))
     }
 
-    private func compressVideo(_ item: MediaItem, index: Int, preset: VideoCompressionPreset, keepLocation: Bool) async throws -> Status {
+    private func compressVideo(_ item: MediaItem, preset: VideoCompressionPreset, keepLocation: Bool) async throws -> Status {
         let id = item.id
         let output = try await videoCompressor.compress(item: item, preset: preset, keepLocation: keepLocation) { progress in
             Task { @MainActor [weak self] in self?.updateProgress(id, progress * 0.95) }
         }
+        defer { try? FileManager.default.removeItem(at: output.url) }
+        try Task.checkCancellation()
         if item.fileSize > 0, Double(output.bytes) >= Double(item.fileSize) * 0.95 {
-            try? FileManager.default.removeItem(at: output.url)
-            return .skipped(String(localized: "Already optimized"))
+            return .optimized
         }
-        do {
-            try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
-        } catch {
-            try? FileManager.default.removeItem(at: output.url)
-            throw error
-        }
-        return .done(newBytes: output.bytes)
+        let copyID = try await library.saveVideo(fileURL: output.url, basedOn: item.asset, keepLocation: keepLocation)
+        return .done(.init(originalBytes: item.fileSize, newBytes: output.bytes, assetID: copyID))
     }
 
     private func updateProgress(_ id: String, _ value: Double) {
@@ -200,6 +279,7 @@ final class CompressionQueue {
             jobs[index].status = .skipped(String(localized: "Cancelled"))
         }
         isRunning = false
+        isCancelling = false
         isFinished = true
         wasCancelled = cancelled
         task = nil
