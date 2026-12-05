@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct FolderCompressionView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var picker = false
     @State private var folder: URL?
     @State private var items: [CleanupFile] = []
@@ -45,6 +46,8 @@ struct FolderCompressionView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selection.contains(item.id) ? Theme.brandStart : .secondary)
+                                .accessibilityHidden(true)
                             fileLabel(item)
                             Spacer(minLength: 0)
                         }
@@ -106,24 +109,27 @@ struct FolderCompressionView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let selectable = selectableItems
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return VStack(alignment: .leading, spacing: 10) {
             if let folder { Label(folder.lastPathComponent, systemImage: "folder").font(.headline) }
             Text("Choose a folder in Files and select photos or videos. Tidy saves smaller copies beside the originals using your compression settings.")
                 .font(.subheadline).foregroundStyle(.secondary)
             PrimaryButton(title: folder == nil ? "Choose Folder" : "Choose Another Folder", systemImage: "folder",
                           isDisabled: busy) { picker = true }
             if let folder {
-                HStack {
+                layout {
                     Button("Scan Again", systemImage: "arrow.clockwise") { scan(folder, keepReceipts: true) }
-                    if !selectableItems.isEmpty {
-                        Button(selection.count == selectableItems.count ? "Deselect All" : "Select All",
+                    if !selectable.isEmpty {
+                        Button(selection.count == selectable.count ? "Deselect All" : "Select All",
                                systemImage: "checklist") {
-                            selection = selection.count == selectableItems.count ? [] : Set(selectableItems.map(\.id))
+                            selection = selection.count == selectable.count ? [] : Set(selectable.map(\.id))
                         }
                         .accessibilityIdentifier("select-all-compressible-files")
                     }
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.large)
                 .disabled(busy)
             }
         }

@@ -10,6 +10,12 @@ enum Theme {
         endPoint: .bottomTrailing
     )
 
+    static let buttonGradient = LinearGradient(
+        colors: [brandStart, Color(red: 0.04, green: 0.41, blue: 0.52)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
     static let cornerRadius: CGFloat = 20
     static let smallCornerRadius: CGFloat = 12
     static let spacing: CGFloat = 16
