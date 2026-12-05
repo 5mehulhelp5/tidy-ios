@@ -5,7 +5,6 @@ A native SwiftUI app for iOS 17+ that frees storage and shows the iPhone's healt
 | Feature | What it really does |
 |---|---|
 | **Smart Scan** | Analyzes the whole photo library on-device and reports how much space can be freed. |
-| **Faster repeat scans** | With full Photos access, loads saved results and reuses fingerprints for unchanged photos. |
 | **Free Up Space** | Builds a reviewable plan for a storage goal using duplicate photos, old screenshots and large videos. It protects favorites by default. |
 | **Duplicate photos** | Perceptual hashing (64-bit dHash) and multi-index hashing find exact and re-saved copies. It picks the best copy to keep: favorite, then edited, then highest resolution, then largest file, then oldest. |
 | **Similar photos** | Apple Vision feature prints compare bursts and retakes taken within a time window. Sensitivity can be changed. |

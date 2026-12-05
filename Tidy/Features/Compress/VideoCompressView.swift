@@ -10,43 +10,50 @@ struct VideoCompressView: View {
 
     private let compressor = VideoCompressor()
 
+    private var profile: CompressionProfile {
+        .video(preset: settings.videoPreset.rawValue, keepLocation: settings.keepLocation)
+    }
+
     private var selectedItems: [MediaItem] {
         loader.items.filter { selection.contains($0.id) }
     }
 
     var body: some View {
         @Bindable var settings = settings
+        let activeProfile = profile
         Group {
             if loader.isLoading && !loader.hasLoaded {
                 ProgressView("Measuring your videos…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loader.items.isEmpty {
-                EmptyStateView(
-                    systemImage: "film",
-                    title: "No large videos",
-                    message: "Videos over 10 MB will show up here, largest first."
-                )
-                .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(spacing: Theme.spacing) {
                         presetCard(selection: $settings.videoPreset)
-                        estimateCard
-                        LazyVStack(spacing: 8) {
-                            ForEach(loader.items) { item in
-                                row(item)
+                        if !loader.isReady(for: activeProfile) {
+                            ProgressView("Checking videos for these settings…").padding()
+                        } else if loader.items.isEmpty {
+                            EmptyStateView(
+                                systemImage: "film",
+                                title: "Nothing to compress",
+                                message: "Eligible videos over 10 MB appear here. You can try a different quality."
+                            )
+                        } else {
+                            estimateCard
+                            LazyVStack(spacing: 8) {
+                                ForEach(loader.items) { item in
+                                    row(item)
+                                }
                             }
                         }
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 100)
                 }
-                .refreshable { await loader.load(.videos, force: true) }
-                .refreshable { await loader.load(.videos, force: true) }
+                .refreshable { await loader.load(.videos, profile: activeProfile, force: true) }
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if !loader.items.isEmpty {
+            if loader.isReady(for: activeProfile), !loader.items.isEmpty {
                 ActionBar {
                     PrimaryButton(
                         title: selection.isEmpty ? "Select videos to compress" : "Compress \(selection.count) videos",
@@ -62,12 +69,13 @@ struct VideoCompressView: View {
                 }
             }
         }
-        .task { await loader.load(.videos) }
+        .task(id: activeProfile) { await loader.load(.videos, profile: activeProfile) }
+        .onChange(of: activeProfile) { selection.removeAll() }
         .onChange(of: loader.items.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(isPresented: $showProgress, onDismiss: {
             selection.removeAll()
-            loader.remove(ids: queue.successfulOriginalIDs)
-            Task { await loader.load(.videos, force: true) }
+            loader.remove(ids: queue.evaluatedIDs)
+            Task { await loader.load(.videos, profile: profile, force: true) }
         }) {
             CompressionProgressView(queue: queue) { deleted in
                 loader.remove(ids: deleted)

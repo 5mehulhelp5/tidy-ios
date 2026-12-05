@@ -54,8 +54,11 @@ struct RootView: View {
         )) {
             OnboardingView()
         }
+        .task {
+            await Task.detached(priority: .utility) { MediaScanner.removeLegacyArchive() }.value
+        }
         .task(id: scenePhase) {
-            if scenePhase == .active { await scanStore.restoreAndRefresh(settings: settings) }
+            if scenePhase == .active { scanStore.refreshAuthorization() }
         }
     }
 }

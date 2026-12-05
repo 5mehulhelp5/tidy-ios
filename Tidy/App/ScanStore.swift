@@ -25,7 +25,6 @@ final class ScanStore {
     private(set) var authorization: PHAuthorizationStatus
     private(set) var lastFreedBytes: Int64 = 0
     private(set) var movedToRecentlyDeletedBytes: Int64 = 0
-    private(set) var showingSavedResults = false
 
     @ObservationIgnored private let library: PhotoLibraryService
     @ObservationIgnored private let scanner: any LibraryScanning
@@ -33,7 +32,6 @@ final class ScanStore {
     @ObservationIgnored private var scanID: UUID?
     @ObservationIgnored private var deletedDuringScan: Set<String> = []
     @ObservationIgnored private var keeperChoices: [UUID: String] = [:]
-    @ObservationIgnored private var clearedArchiveForCurrentAccess = false
 
     init(
         library: PhotoLibraryService = .shared,
@@ -67,35 +65,12 @@ final class ScanStore {
             result = nil
             cancelScan()
             state = .idle
-            showingSavedResults = false
             keeperChoices.removeAll()
-        }
-        if authorization == .authorized {
-            clearedArchiveForCurrentAccess = false
-        } else if !clearedArchiveForCurrentAccess {
-            clearedArchiveForCurrentAccess = true
-            Task { await ScanArchive.shared.clear() }
         }
     }
 
     func requestAccess() async {
         authorization = await library.requestAuthorization()
-    }
-
-    func restoreAndRefresh(settings: AppSettings) async {
-        refreshAuthorization()
-        guard authorization == .authorized, !isScanning else { return }
-        if result == nil {
-            let cached = await Task.detached(priority: .utility) { [library] in
-                await ScanArchive.shared.load()?.summary.restore(from: library)
-            }.value
-            guard !Task.isCancelled, authorization == .authorized,
-                  state == .idle, let cached else { return }
-            result = cached
-            state = .finished
-            showingSavedResults = true
-        }
-        startScan(settings: settings)
     }
 
     // MARK: Scanning
@@ -133,7 +108,6 @@ final class ScanStore {
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
                 let current = self.deletedDuringScan.isEmpty ? result : result.removing(ids: self.deletedDuringScan)
                 self.result = self.result.map { current.preservingReviewChoices(from: $0, chosenKeepers: self.keeperChoices) } ?? current
-                self.showingSavedResults = false
                 self.clearScan()
                 self.state = .finished
             } catch {
@@ -165,7 +139,7 @@ final class ScanStore {
 
     // MARK: Mutations
 
-    /// Deletes assets (iOS asks the user to confirm) and updates the cached result.
+    /// Deletes assets (iOS asks the user to confirm) and updates the current result.
     /// Returns the number of bytes that will be freed once "Recently Deleted" is emptied.
     @discardableResult
     func delete(ids: Set<String>) async throws -> Int64 {

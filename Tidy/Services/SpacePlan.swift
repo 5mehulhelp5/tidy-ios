@@ -38,9 +38,9 @@ struct SpacePlan {
     }
 
     static func candidates(from result: ScanResult, target: Int64, protectFavorites: Bool, compressVideos: Bool,
-                           preset: VideoCompressionPreset, excluding: Set<String>, today: Date = .now) -> [Candidate] {
-        var protected = excluding
-        protected.formUnion((result.duplicates + result.similar).map(\.keeperID))
+                           preset: VideoCompressionPreset, profile: CompressionProfile, filter: CompressionHistory.Filter?,
+                           today: Date = .now) -> [Candidate] {
+        var protected = Set((result.duplicates + result.similar).map(\.keeperID))
         var items: [String: MediaItem] = [:]
         var estimates: [Estimate] = []
         func add(_ item: MediaItem, _ action: Action, bytes: Int64) {
@@ -60,7 +60,8 @@ struct SpacePlan {
         let compressor = VideoCompressor()
         for item in result.largeVideos {
             if compressVideos {
-                if PHAssetResource.assetResources(for: item.asset).contains(where: { $0.originalFilename.contains("_tidy.") }) { continue }
+                if filter?.excludes(id: item.id, revision: item.asset.modificationDate, profile: profile) == true { continue }
+                if PHAssetResource.assetResources(for: item.asset).contains(where: { CompressionHistory.isOutputFilename($0.originalFilename) }) { continue }
                 add(item, .compressVideo, bytes: item.fileSize - compressor.estimate(for: item, preset: preset))
             } else {
                 add(item, .removeVideo, bytes: item.fileSize)

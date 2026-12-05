@@ -1,5 +1,4 @@
 import XCTest
-import Vision
 @testable import Tidy
 
 final class SpaceToolsTests: XCTestCase {
@@ -42,29 +41,5 @@ final class SpaceToolsTests: XCTestCase {
         XCTAssertEqual(report.duplicates.map { $0.map(\.path) }, [["Nested/copy.pdf", "large.pdf"]])
         XCTAssertEqual(report.skippedCount, 0)
         XCTAssertEqual(try Data(contentsOf: outside), content)
-    }
-
-    func testSavedSummaryRoundTripsWithoutStoringPhotoData() throws {
-        let date = Date(timeIntervalSince1970: 100)
-        let sample = ScanResult(duplicates: [], similar: [], screenshots: [], largeVideos: [],
-                                photoCount: 3, videoCount: 1, finishedAt: date)
-        let archive = ScanArchive.Contents(version: 1, token: nil, options: ScanOptions().signature,
-                                           fingerprints: ["photo-id": .init(revision: date, hash: 12, featurePrint: nil)],
-                                           summary: ScanArchive.Summary(sample))
-        let data = try PropertyListEncoder().encode(archive)
-        let decoded = try PropertyListDecoder().decode(ScanArchive.Contents.self, from: data)
-        XCTAssertEqual(decoded.options, ScanOptions().signature)
-        XCTAssertEqual(decoded.summary.finishedAt, date)
-        XCTAssertEqual(decoded.summary.photoCount, 3)
-        XCTAssertEqual(decoded.fingerprints["photo-id"]?.hash, 12)
-    }
-
-    func testVisionFingerprintCanBeReusedAfterArchiveRoundTrip() throws {
-        let image = TestImages.make(width: 480, height: 320)
-        let before = try XCTUnwrap(ImageHasher.featurePrint(image))
-        let data = try NSKeyedArchiver.archivedData(withRootObject: before, requiringSecureCoding: true)
-        let after = try XCTUnwrap(NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data))
-        let distance = try XCTUnwrap(ImageHasher.distance(before, after))
-        XCTAssertEqual(distance, 0, accuracy: 0.0001)
     }
 }

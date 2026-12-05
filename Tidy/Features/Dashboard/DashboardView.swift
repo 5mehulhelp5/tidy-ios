@@ -20,7 +20,7 @@ struct DashboardView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("open-space-plan")
                     scanCard
-                    if let result = scanStore.result {
+                    if !scanStore.isScanning, let result = scanStore.result {
                         categoriesSection(result)
                     }
                     quickActions

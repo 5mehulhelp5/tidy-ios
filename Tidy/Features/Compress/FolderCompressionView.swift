@@ -14,11 +14,13 @@ struct FolderCompressionView: View {
     @State private var progress: String?
     @State private var scanning = false
     @State private var deleting = false
-    @State private var pendingRemoval: FolderCompressor.Receipt?
+    @State private var pendingRemoval: [FolderCompressor.Receipt]?
     @State private var preview: CleanupFile?
     @State private var error: String?
 
     private var busy: Bool { work != nil || deleting }
+    private var selectableItems: [CleanupFile] { items.filter { statuses[$0.id] == nil } }
+    private var removableCopies: [FolderCompressor.Receipt] { receipts.filter { !trashed.contains($0.original.id) } }
 
     var body: some View {
         ScrollView {
@@ -26,7 +28,9 @@ struct FolderCompressionView: View {
                 controls
                 if let progress {
                     ProgressView(progress).cardStyle()
-                    Button("Cancel", role: .cancel) { work?.cancel() }.buttonStyle(.bordered)
+                    if let work {
+                        Button("Cancel", role: .cancel) { work.cancel() }.buttonStyle(.bordered)
+                    }
                 }
                 if let error {
                     InfoBanner(systemImage: "exclamationmark.triangle", text: "\(error)", color: .orange)
@@ -35,7 +39,7 @@ struct FolderCompressionView: View {
                 if items.isEmpty, folder != nil, !scanning, error == nil, receipts.isEmpty {
                     Text("No supported photos or videos found in this folder.").foregroundStyle(.secondary).cardStyle()
                 }
-                ForEach(items.filter { !trashed.contains($0.id) && statuses[$0.id] == nil }) { item in
+                ForEach(selectableItems) { item in
                     Button {
                         if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
                     } label: {
@@ -78,12 +82,15 @@ struct FolderCompressionView: View {
             case .failure(let error): show(error)
             }
         }
-        .confirmationDialog("Move original to trash?", isPresented: Binding(
+        .confirmationDialog("Move originals to trash?", isPresented: Binding(
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
-        ), titleVisibility: .visible, presenting: pendingRemoval) { receipt in
-            Button("Move Original to Trash", role: .destructive) { remove(receipt) }
-        } message: { receipt in
-            Text("The compressed copy \(receipt.copy.url.lastPathComponent) stays in the folder. Removal from a synced folder can affect your other devices.")
+        ), titleVisibility: .visible, presenting: pendingRemoval) { copies in
+            Button(copies.count == 1 ? "Move Original to Trash" : "Move \(copies.count) Originals to Trash", role: .destructive) {
+                remove(copies)
+            }
+            Button("Review Copies", role: .cancel) {}
+        } message: { _ in
+            Text("Tidy checks each compressed copy before moving its original to Files trash. Removals from synced folders can affect your other devices.")
         }
         .sheet(item: $preview) { file in
             if let folder {
@@ -106,8 +113,18 @@ struct FolderCompressionView: View {
             PrimaryButton(title: folder == nil ? "Choose Folder" : "Choose Another Folder", systemImage: "folder",
                           isDisabled: busy) { picker = true }
             if let folder {
-                Button("Scan Again", systemImage: "arrow.clockwise") { scan(folder, keepReceipts: true) }
-                    .buttonStyle(.bordered).disabled(busy)
+                HStack {
+                    Button("Scan Again", systemImage: "arrow.clockwise") { scan(folder, keepReceipts: true) }
+                    if !selectableItems.isEmpty {
+                        Button(selection.count == selectableItems.count ? "Deselect All" : "Select All",
+                               systemImage: "checklist") {
+                            selection = selection.count == selectableItems.count ? [] : Set(selectableItems.map(\.id))
+                        }
+                        .accessibilityIdentifier("select-all-compressible-files")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
             }
         }
         .cardStyle()
@@ -115,6 +132,13 @@ struct FolderCompressionView: View {
 
     private var copies: some View {
         Section("Compressed Copies") {
+            if !removableCopies.isEmpty {
+                Button("Review Removal of \(removableCopies.count) Originals", role: .destructive) {
+                    pendingRemoval = removableCopies
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
+            }
             ForEach(receipts, id: \.copy.id) { receipt in
                 VStack(alignment: .leading, spacing: 8) {
                     fileLabel(receipt.copy)
@@ -125,7 +149,7 @@ struct FolderCompressionView: View {
                     if trashed.contains(receipt.original.id) {
                         Label("Original moved to trash", systemImage: "checkmark.circle").foregroundStyle(.green)
                     } else {
-                        Button("Delete Original", role: .destructive) { pendingRemoval = receipt }
+                        Button("Delete Original", role: .destructive) { pendingRemoval = [receipt] }
                             .buttonStyle(.bordered).disabled(busy)
                     }
                 }
@@ -168,19 +192,21 @@ struct FolderCompressionView: View {
 
     private func compressSelection() {
         guard !busy, let folder else { return }
-        let batch = items.filter { selection.contains($0.id) }
+        let batch = selectableItems.filter { selection.contains($0.id) }
         guard !batch.isEmpty else { return }
         let photos = ImageCompressionSettings(preset: settings.imagePreset, format: settings.imageFormat, keepLocation: settings.keepLocation)
         let videos = settings.videoPreset
         error = nil
         work = Task {
             defer { work = nil; progress = nil }
+            var newCopies: [FolderCompressor.Receipt] = []
             for (index, item) in batch.enumerated() {
                 guard !Task.isCancelled else { break }
                 progress = String(localized: "Compressing \(index + 1) of \(batch.count)…")
                 do {
                     if let receipt = try await FolderCompressor.compress(item, in: folder, photos: photos, videos: videos) {
                         receipts.append(receipt)
+                        newCopies.append(receipt)
                         items.removeAll { $0.id == item.id }
                     } else {
                         statuses[item.id] = String(localized: "Original kept. Compression saved too little space or this file has features Tidy can’t preserve.")
@@ -192,19 +218,35 @@ struct FolderCompressionView: View {
                     selection.remove(item.id)
                 }
             }
+            if settings.offerDeleteOriginals, !Task.isCancelled, !newCopies.isEmpty {
+                pendingRemoval = newCopies
+            }
         }
     }
 
-    private func remove(_ receipt: FolderCompressor.Receipt) {
-        guard !busy, let folder else { return }
+    private func remove(_ copies: [FolderCompressor.Receipt]) {
+        guard !busy, let folder, !copies.isEmpty else { return }
         deleting = true
         error = nil
         Task {
-            defer { deleting = false }
-            do {
-                try await Task.detached(priority: .userInitiated) { try FolderCompressor.trashOriginal(receipt, in: folder) }.value
-                trashed.insert(receipt.original.id)
-            } catch { show(error) }
+            defer { deleting = false; progress = nil }
+            var failedCount = 0
+            var firstFailure: String?
+            for (index, receipt) in copies.enumerated() {
+                progress = String(localized: "Verifying original \(index + 1) of \(copies.count)…")
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try FolderCompressor.trashOriginal(receipt, in: folder)
+                    }.value
+                    trashed.insert(receipt.original.id)
+                } catch {
+                    failedCount += 1
+                    if firstFailure == nil { firstFailure = AppError.wrap(error).localizedDescription }
+                }
+            }
+            if let firstFailure {
+                error = String(localized: "\(failedCount) originals couldn’t be moved to trash. \(firstFailure)")
+            }
         }
     }
 

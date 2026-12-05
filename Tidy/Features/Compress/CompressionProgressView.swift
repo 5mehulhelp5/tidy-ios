@@ -3,14 +3,26 @@ import SwiftUI
 /// Sheet showing batch progress, then the result with an option to remove the originals.
 struct CompressionProgressView: View {
     @Bindable var queue: CompressionQueue
+    var promptsForOriginalRemoval = false
     let onOriginalsDeleted: (Set<String>) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppSettings.self) private var settings
     @State private var isDeleting = false
-    @State private var showBulkConfirmation = false
-    @State private var pendingRemoval: CompressionQueue.Job?
+    @State private var didPrompt = false
+    @State private var pendingRemoval: RemovalRequest?
     @State private var errorMessage: String?
+
+    private struct RemovalRequest {
+        let ids: Set<String>
+        let includesLivePhoto: Bool
+    }
+
+    private var shouldPrompt: Bool {
+        promptsForOriginalRemoval && settings.offerDeleteOriginals && queue.isFinished && !queue.wasCancelled
+            && !queue.compressedOriginalIDs.isEmpty && scenePhase == .active
+    }
 
     var body: some View {
         NavigationStack {
@@ -43,13 +55,21 @@ struct CompressionProgressView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
-            .confirmationDialog("Move original to Recently Deleted?", isPresented: Binding(
+            .confirmationDialog("Remove originals from Photos?", isPresented: Binding(
                 get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
-            ), titleVisibility: .visible, presenting: pendingRemoval) { job in
-                Button("Delete Original", role: .destructive) { deleteOriginals([job.id]) }
-            } message: { job in
-                OriginalRemovalMessage(isLivePhoto: job.item.isLivePhoto)
+            ), titleVisibility: .visible, presenting: pendingRemoval) { request in
+                Button(request.ids.count == 1 ? "Delete Original" : "Delete \(request.ids.count) Originals", role: .destructive) {
+                    deleteOriginals(request.ids)
+                }
+                Button("Review Copies", role: .cancel) {}
+            } message: { request in
+                OriginalRemovalMessage(isLivePhoto: request.includesLivePhoto)
             }
+        }
+        .onChange(of: shouldPrompt, initial: true) { _, ready in
+            guard ready, !didPrompt else { return }
+            didPrompt = true
+            confirmRemoval(Set(queue.compressedOriginalIDs))
         }
         .interactiveDismissDisabled(queue.isRunning || isDeleting)
         .hapticFeedback(.success, trigger: queue.isFinished, enabled: settings.hapticsEnabled)
@@ -101,19 +121,12 @@ struct CompressionProgressView: View {
             }
             if !queue.compressedOriginalIDs.isEmpty {
                 if settings.offerDeleteOriginals {
-                    Text("Compare each compressed copy below. Remove the originals you no longer need through Photos.")
+                    Text("Review the saved copies and move the originals you no longer need to Recently Deleted.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    if queue.compressedOriginalIDs.count > 1 {
-                        Button("Review Batch Removal", role: .destructive) { showBulkConfirmation = true }
-                            .buttonStyle(.bordered)
-                            .disabled(isDeleting)
-                            .confirmationDialog("Move all remaining compressed originals to Recently Deleted?", isPresented: $showBulkConfirmation, titleVisibility: .visible) {
-                                Button("Delete Originals", role: .destructive) { deleteOriginals(Set(queue.compressedOriginalIDs)) }
-                            } message: {
-                                Text("Live Photo copies are still images. With iCloud Photos, removals sync to your other devices.")
-                            }
-                    }
+                    Button("Review Original Removal", role: .destructive) { confirmRemoval(Set(queue.compressedOriginalIDs)) }
+                        .buttonStyle(.bordered)
+                        .disabled(isDeleting)
                 } else {
                     Text("Compressed copies were added to your library. Your originals were kept.")
                         .font(.footnote)
@@ -139,7 +152,8 @@ struct CompressionProgressView: View {
                     statusIcon(job.status)
                 }
                 .cardStyle(padding: 10)
-                if case .done(let copy) = job.status, let id = copy.assetID, !queue.deletedOriginalIDs.contains(job.id) {
+                if queue.isFinished, case .done(let copy) = job.status, let id = copy.assetID,
+                   !queue.deletedOriginalIDs.contains(job.id) {
                     NavigationLink {
                         CompressionComparisonView(job: job, copy: copy, copyID: id, queue: queue,
                                                   onOriginalsDeleted: onOriginalsDeleted)
@@ -148,8 +162,8 @@ struct CompressionProgressView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
-                    if queue.isFinished && settings.offerDeleteOriginals {
-                        Button("Delete Original", role: .destructive) { pendingRemoval = job }
+                    if settings.offerDeleteOriginals {
+                        Button("Delete Original", role: .destructive) { confirmRemoval([job.id]) }
                             .buttonStyle(.bordered)
                             .disabled(isDeleting)
                     }
@@ -167,6 +181,8 @@ struct CompressionProgressView: View {
         case .done(let copy):
             Text("\(ByteFormatter.string(copy.originalBytes)) → \(ByteFormatter.string(copy.newBytes))")
                 .font(.caption.monospacedDigit()).foregroundStyle(.green)
+        case .optimized:
+            Text("Already optimized").font(.caption).foregroundStyle(.secondary)
         case .skipped(let reason):
             Text(reason).font(.caption).foregroundStyle(.secondary)
         case .failed(let message):
@@ -179,9 +195,15 @@ struct CompressionProgressView: View {
         case .pending: Image(systemName: "clock").foregroundStyle(.tertiary)
         case .running: ProgressView().controlSize(.small)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .skipped: Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+        case .optimized, .skipped: Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
+    }
+
+    private func confirmRemoval(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let includesLivePhoto = queue.jobs.contains { ids.contains($0.id) && $0.item.isLivePhoto }
+        pendingRemoval = RemovalRequest(ids: ids, includesLivePhoto: includesLivePhoto)
     }
 
     private func deleteOriginals(_ ids: Set<String>) {
@@ -279,9 +301,9 @@ private struct OriginalRemovalMessage: View {
 
     var body: some View {
         if isLivePhoto {
-            Text("The compressed copy is a still photo. The original contains the motion and sound. With iCloud Photos, removing it also removes it from your other devices.")
+            Text("Originals move to Recently Deleted. Compressed Live Photos are still images. The motion and sound stay with the originals. With iCloud Photos, removals sync to your other devices.")
         } else {
-            Text("The compressed copy stays in Photos. If you use iCloud Photos, removal of the original syncs to your other devices.")
+            Text("Compressed copies stay in Photos. Originals move to Recently Deleted. With iCloud Photos, removals sync to your other devices.")
         }
     }
 }
