@@ -48,6 +48,7 @@ struct CleanupHubView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("open-unused-apps")
 
                     if case .failed(let message) = scanStore.state {
                         InfoBanner(systemImage: "exclamationmark.triangle.fill", text: "\(message)", color: .orange)

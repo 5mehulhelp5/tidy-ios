@@ -50,6 +50,7 @@ final class CompressionQueue {
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var isDeletingOriginals = false
     @ObservationIgnored private let library: PhotoLibraryService
     @ObservationIgnored private let videoCompressor: VideoCompressor
 
@@ -173,9 +174,11 @@ final class CompressionQueue {
 
     /// Moves the successfully compressed originals to Recently Deleted (iOS confirms first).
     func deleteOriginals(_ selection: Set<String>? = nil) async throws -> Set<String> {
-        guard isFinished else { return [] }
+        guard isFinished, !isDeletingOriginals else { return [] }
         let ids = compressedOriginalIDs.filter { selection?.contains($0) ?? true }
         guard !ids.isEmpty else { return [] }
+        isDeletingOriginals = true
+        defer { isDeletingOriginals = false }
         let selected = Set(ids)
         let copyIDs = jobs.compactMap { job -> String? in
             guard selected.contains(job.id), case .done(let copy) = job.status else { return nil }
