@@ -82,6 +82,16 @@ struct CompressHubView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Compress")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        FolderCompressionView()
+                    } label: {
+                        Label("Compress Files", systemImage: "folder")
+                    }
+                    .accessibilityIdentifier("open-folder-compression")
+                }
+            }
         }
     }
 }

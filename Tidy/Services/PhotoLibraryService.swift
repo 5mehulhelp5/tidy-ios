@@ -191,14 +191,20 @@ final class PhotoLibraryService: @unchecked Sendable {
     // MARK: Changes
 
     /// Moves the assets to "Recently Deleted". iOS shows its own confirmation sheet.
-    func delete(ids: [String]) async throws {
-        let assets = self.assets(withIDs: ids)
-        guard !assets.isEmpty else { return }
+    @discardableResult
+    func delete(ids: [String]) async throws -> Set<String> {
+        guard hasAccess else { throw AppError.photoAccessDenied }
+        let assets = await Task.detached(priority: .userInitiated) { self.assets(withIDs: ids) }.value
+        guard !assets.isEmpty else { return [] }
+        guard assets.allSatisfy({ $0.canPerform(.delete) }) else {
+            throw AppError.deleteFailed(String(localized: "Photos doesn’t allow Tidy to remove one or more selected originals. Try removing them individually in Photos."))
+        }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets(assets as NSArray)
             }
             Log.photos.info("Deleted \(assets.count) assets")
+            return Set(assets.map(\.localIdentifier))
         } catch {
             let wrapped = AppError.wrap(error)
             if wrapped == .userCancelled { throw wrapped }
